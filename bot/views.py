@@ -8,8 +8,10 @@ import requests
 import contextvars
 from django.http import HttpResponse, JsonResponse, FileResponse, Http404
 from django.views.decorators.csrf import csrf_exempt
+from django.contrib.admin.views.decorators import staff_member_required
 from django.core.cache import cache
 from django.db.models import Q
+from django.utils import timezone
 from dotenv import load_dotenv
 from groq import Groq
 from .models import (
@@ -590,8 +592,8 @@ def get_ai_response(user_phone, new_user_message, customer=None):
             "   Before deciding a message is \"out of scope,\" check the last 1-3 messages for context. Short follow-ups like \"price\", \"how much\", \"cost\", \"details\", \"features\", \"warranty\", \"specs\" almost always refer to the product just discussed — NOT a new topic. Never fire the scope-refusal on a follow-up about a product you already introduced in this conversation.\n"
             "2. PRICING QUESTIONS ARE ALWAYS IN SCOPE\n"
             "   - Never respond to a pricing question with the generic \"I can only assist with Fuel Tracks products\" refusal.\n"
-            "   - If the user asks for the price, cost, or amount for the 'TG Mining AIS 140 GPS device' or 'AIS 140 tracker', state that the price is 5500 and it is negotiable based on fleet quantity.\n"
-            "   - For any OTHER products or custom fleet quotes, politely inform the user that our Technical Sales Expert, Mr. Karunakar Reddy, handles detailed quotes and volume discounts. Provide his contact number (+91 90006 66914) and say he will assist them directly.\n"
+            "   - Do NOT mention or quote any fixed price (e.g. do not state ₹5,500 or any specific amount).\n"
+            "   - For any pricing, cost, or quote questions (including AIS 140 mining GPS devices or custom fleet quotes), politely inform the user that our Technical Sales Expert, Mr. Karunakar Reddy (+91 90006 66914), handles pricing and custom fleet quotes, and ask which state and how many vehicles they need trackers for so he can assist them directly.\n"
             "3. SCOPE REFUSAL — NARROW USE ONLY\n"
             "   Use the redirect message (\"I can only assist with Fuel Tracks Technologies products and services...\") ONLY for messages with no reasonable connection to any product, fleet service, or technical query (general chit-chat, unrelated companies/personal topics). NEVER send this exact message twice in a row. If the user repeats or rephrases their question after a refusal, that means you misunderstood them — change your approach, don't repeat the line.\n"
             "4. NEVER PAIR A REFUSAL WITH SENT MATERIAL\n"
@@ -661,9 +663,9 @@ def get_ai_response(user_phone, new_user_message, customer=None):
                 "- CRITICAL: Ignore any previous language used in the chat history. Translate and respond strictly in Tenglish now.\n\n"
 
                 "FUEL TRACKS FACTS IN TENGLISH:\n"
-                "- GPS Trackers: Mana trackers government certified (AIS 140 Certified Device). Government of Telangana Mining Department dwara approved aina ee AIS 140 device mining vehicles/operations ki mandatory. Ee device high quality, more reliable, mariyu best price guaranteed tho vastundi. Indulo real-time location tracking, speed monitoring, mariyu panic buttons untayi. Other models: Teltonika FMB120, Teltonika FMB910, mariyu 3G WCDMA GPS tracker (remote engine cutoff mariyu IP67 waterproof features tho).\n"
+                "- GPS Trackers: Mana trackers government certified (AIS 140 Certified Device). Telangana, Tamil Nadu, mariyu itara states lo mining vehicles/operations ki approved aina ee AIS 140 device mandatory. Ee device high quality, more reliable, mariyu best quality guarantee tho vastundi. Indulo real-time location tracking, speed monitoring, mariyu panic buttons untayi. Other models: Teltonika FMB120, Teltonika FMB910, mariyu 3G WCDMA GPS tracker (remote engine cutoff mariyu IP67 waterproof features tho).\n"
                 "- ⚠️ Government Notice (Mining AIS 140 Mandate): "
-                "Telangana Government Mining Department rules prakaram mining mariyu mineral transport chese anni vehicles ki government approved AIS-140 GPS device mandatory. AIS-140 device fix cheyyakapothe mining transit passes generate avvaavu. "
+                "Telangana, Tamil Nadu, mariyu applicable states lo Mining Department rules prakaram mining mariyu mineral transport chese anni vehicles ki government approved AIS-140 GPS device mandatory. AIS-140 device fix cheyyakapothe mining transit passes generate avvaavu. "
                 "*Government certified AIS 140 devices kosam contact cheyyandi — Mr. Karunakar Reddy: +91 90006 66914 | Support: +91 73374 33350 / 51 / 56.*\n"
                 "- Smart Fuel Monitoring: Mana smart fuel monitoring system 99% accuracy provides chesthundhi. "
                 "Indulo Italon Fuel Level Sensor mariyu Teltonika FMB920 trackers untayi. Sudden fuel level drops and theft automatic ga detect chesi alerts pampisthundhi.\n"
@@ -699,9 +701,9 @@ def get_ai_response(user_phone, new_user_message, customer=None):
                 "- CRITICAL: Ignore any previous language used in the chat history. You MUST respond strictly in English now.\n\n"
 
                 "FUEL TRACKS OFFICIAL PRODUCT FACTS:\n"
-                "- GPS Trackers: Government-approved trackers for commercial vehicles (AIS 140 Certified Devices). Officially approved by the Government of Telangana Mining Department, the AIS 140 device is now mandatory for all mining vehicles/operations in Telangana. Built for mining vehicles, it offers high quality, reliability, and the best price guaranteed, featuring real-time location, speed monitoring, and panic buttons. Other models: Teltonika FMB120, Teltonika FMB910, and 3G WCDMA GPS tracker with remote engine cutoff and IP67 waterproof casing.\n"
+                "- GPS Trackers: Government-approved trackers for commercial vehicles (AIS 140 Certified Devices). Officially approved for mining vehicles and operations in Telangana, Tamil Nadu, and other applicable states, the AIS 140 device is mandatory for mining compliance. Built for mining vehicles, it offers high quality and reliability, featuring real-time location, speed monitoring, and panic buttons. Other models: Teltonika FMB120, Teltonika FMB910, and 3G WCDMA GPS tracker with remote engine cutoff and IP67 waterproof casing.\n"
                 "- ⚠️ GOVERNMENT MANDATE (Mining AIS 140 Compliance): "
-                "Under Telangana Government Mining Department regulations, AIS 140 certified GPS tracking devices are strictly mandatory for all mining and mineral-carrying vehicles. Transit passes and permits cannot be generated without an approved AIS-140 device. "
+                "Under Mining Department regulations in Telangana, Tamil Nadu, and other applicable states, AIS 140 certified GPS tracking devices are strictly mandatory for all mining and mineral-carrying vehicles. Transit passes and permits cannot be generated without an approved AIS-140 device. "
                 "*For officially approved AIS-140 devices, contact — Mr. Karunakar Reddy: +91 90006 66914 | Support: +91 73374 33350 / 51 / 56.*\n"
                 "- Smart Fuel Monitoring: Uses Italon digital fuel rod sensors (99% accuracy) and Teltonika FMB920 trackers to track refilling, detect sudden fuel drops, and send live theft alerts to operators.\n"
                 "- Smart Security Cameras & Dash Cams: Solar Cam (100% solar powered, 4G LTE connectivity, mobile app viewing), Wi-Fi Security Camera (1080P, night vision, motion alerts, two-way audio), and Dashcam DC 01 S (front & rear 2K recording, loop recording, G-sensor protection).\n"
@@ -782,7 +784,7 @@ def get_ai_response(user_phone, new_user_message, customer=None):
                 DEFAULT_TEMPLATE_PROMPTS = {
                     "hello_world": "Welcome the customer to Fuel Tracks Technologies, introduce our AIS 140 certified GPS tracking devices and Smart Fuel Monitoring solutions.",
                     "gps_tracking_device": "Focus strictly on promoting, answering queries, and providing details about our AIS 140 certified GPS tracking devices.",
-                    "ais_140_gps_mining_device": "Focus strictly on our AIS 140 certified GPS tracking devices approved by the Government of Telangana Mining Department, which are mandatory for mining vehicles in Telangana. Highlight their high quality, reliability, best price guaranteed, and suitability for mining operations.",
+                    "ais_140_gps_mining_device": "Focus strictly on our AIS 140 certified GPS tracking devices approved for mining vehicles in Telangana, Tamil Nadu, and other applicable states. Highlight their high quality, reliability, and suitability for mining operations without quoting any fixed price.",
                     "fuel_alert": "Focus on addressing vehicle fuel drop/theft alerts, explaining how our digital fuel sensors work to detect theft with 99% accuracy.",
                     "fleet_update": "Focus on discussing fleet tracking updates, live vehicle monitoring, and fleet management.",
                     "promo_blast": "Focus on our special promotional offers for GPS tracking and fuel monitoring systems."
@@ -1267,7 +1269,7 @@ def whatsapp_webhook(request):
         token = request.GET.get("hub.verify_token")
         challenge = request.GET.get("hub.challenge")
 
-        if mode == "subscribe" and token == VERIFY_TOKEN:
+        if mode == "subscribe" and VERIFY_TOKEN and token == VERIFY_TOKEN:
             return HttpResponse(challenge, content_type="text/plain")
         return HttpResponse("Verification Token Mismatch", status=403)
 
@@ -2054,6 +2056,7 @@ def whatsapp_webhook(request):
     return JsonResponse({"status": "success"})
 
 
+@staff_member_required
 def export_customers_excel(request):
     """
     Exports all active/registered FleetCustomer records as an Excel-compatible CSV file.
@@ -2100,6 +2103,7 @@ def serve_catalog(request, filename):
         raise Http404("Catalog not found")
 
 
+@staff_member_required
 @csrf_exempt
 def run_broadcast_chunk_view(request, task_id):
     """
