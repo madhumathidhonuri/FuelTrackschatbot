@@ -1099,6 +1099,13 @@ class WebhookTests(TestCase):
             truck_number=None,
             is_active=False)
 
+        from django.contrib.auth import get_user_model
+        User = get_user_model()
+        user, _ = User.objects.get_or_create(
+            username="test_exporter",
+            defaults={"is_staff": True, "is_superuser": True}
+        )
+        self.client.force_login(user)
         response = self.client.get(reverse("export_customers_excel"))
 
         self.assertEqual(response.status_code, 200)
@@ -1744,7 +1751,7 @@ class FacebookAdsIntegrationTests(TestCase):
             "Focus on Wifi camera setup and night vision.",
             system_message["content"])
         self.assertIn(
-            "CRITICAL CONTEXT: The customer arrived via the ad campaign: 'Wifi Camera Promo'",
+            "The customer arrived via the ad campaign: 'Wifi Camera Promo'",
             system_message["content"])
 
 
@@ -2578,9 +2585,9 @@ class AdditionalBotFlowTests(TestCase):
         call_args = mock_ai_instance.chat.completions.create.call_args
         sys_prompt = call_args[1]["messages"][0]["content"]
         self.assertIn(
-            "officially approved by the government of telangana mining department",
+            "officially approved for mining vehicles and operations in telangana",
             sys_prompt.lower())
-        self.assertIn("mandatory for all mining vehicles", sys_prompt.lower())
+        self.assertIn("mandatory for mining compliance", sys_prompt.lower())
 
         # 2. Test Telugu Query system prompt contains AIS 140 mining facts
         mock_ai_instance.chat.completions.create.reset_mock()
@@ -2610,10 +2617,10 @@ class AdditionalBotFlowTests(TestCase):
         call_args = mock_ai_instance.chat.completions.create.call_args
         sys_prompt = call_args[1]["messages"][0]["content"]
         self.assertIn(
-            "government of telangana mining department dwara approved",
+            "telangana, tamil nadu, mariyu itara states lo mining vehicles/operations ki approved",
             sys_prompt.lower())
         self.assertIn(
-            "mining vehicles/operations ki mandatory",
+            "ee ais 140 device mandatory",
             sys_prompt.lower())
 
         # 4. Test recent broadcast context for ais_140_gps_mining_device
@@ -2642,7 +2649,7 @@ class AdditionalBotFlowTests(TestCase):
         sys_prompt = call_args[1]["messages"][0]["content"]
         self.assertIn("ais_140_gps_mining_device", sys_prompt)
         self.assertIn(
-            "focus strictly on our ais 140 certified gps tracking devices approved by the government of telangana mining department",
+            "focus strictly on our ais 140 certified gps tracking devices approved for mining vehicles in telangana",
             sys_prompt.lower())
 
     @patch("bot.views.requests.post")
