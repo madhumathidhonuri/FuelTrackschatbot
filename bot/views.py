@@ -22,6 +22,15 @@ from .models import (
 load_dotenv()
 
 
+def _format_for_whatsapp(text):
+    """Converts Markdown **bold** and ### headings into clean WhatsApp formatting."""
+    if not text or not isinstance(text, str):
+        return text
+    text = re.sub(r'\*\*(.+?)\*\*', r'*\1*', text)
+    text = re.sub(r'(?m)^#{1,6}\s+', '', text)
+    return text
+
+
 def safe_print(*args, **kwargs):
     try:
         import builtins
@@ -523,15 +532,30 @@ def get_ai_response(user_phone, new_user_message, customer=None):
             "chepu", "cheppandi", "enti", "anti", "ela", "kavali", "unayi", "una", "undhi", "lo", "ki",
             "pampisthaya", "pampandi", "entha", "antha", "vundhi", "vunnayi", "kuda", "naku", "mana", "features",
             "chestunda", "pampisthundhi", "vaddhu", "avunu", "ledu", "panichayayi", "ledhu",
-            "ventane", "akada", "ekada"
+            "ventane", "akada", "ekada", "ravatledu", "rataledu", "kanipinchatledu",
+            "work avvatledu", "pani cheyatledu", "pani cheyyatledu"
         ]
         has_tenglish_roots = any(
             keyword in test_text_lower for keyword in tenglish_keywords)
 
+        hinglish_keywords = [
+            "mera", "meri", "karab", "kharab", "nahi", "nhi", "gadi", "gaadi",
+            "kaam", "hore", "ho raha", "chal raha", "bhejo", "batao", "kya",
+            "kaise", "kab", "band", "dikh", "chalu", "bhai", "karo"
+        ]
+        has_hinglish_roots = (
+            not has_telugu_script
+            and not has_tenglish_roots
+            and any(
+                re.search(rf'\b{re.escape(kw)}\b', test_text_lower)
+                for kw in hinglish_keywords
+            )
+        )
+
         # 🚫 SHARED OFF-TOPIC GUARD (injected into every engine below)
         offtopic_rule_english = (
             "STRICT SCOPE — HIGHEST PRIORITY RULE:\n"
-            "- You represent ONLY Fuel Tracks Technologies. You are a sales & technical fleet support assistant, NOT a general chatbot.\n"
+            "- You represent ONLY Fuel Tracks Technologies support & sales team. Do NOT discuss unrelated general topics.\n"
             "- If the user sends anything completely unrelated to fleet management, GPS tracking, fuel monitoring, "
             "pricing, hardware support, or Fuel Tracks products — such as personal chit-chat, jokes, poems, food, weather, "
             "sports, or any other off-topic content — you MUST politely decline and redirect.\n"
@@ -545,7 +569,7 @@ def get_ai_response(user_phone, new_user_message, customer=None):
         offtopic_rule_tenglish = (
             "STRICT SCOPE — HIGHEST PRIORITY RULE:\n"
             "- Meeru ONLY Fuel Tracks Technologies products mariyu services gurinchi matladali. "
-            "Meeru sales & fleet support assistant maatram, general chatbot kaadu.\n"
+            "Meeru Fuel Tracks support & sales team member ga maatladandi.\n"
             "- User personal topics (bhojnam, jokes, kavitalu, weather, sports, etc.) adigithe "
             "maryādagā decline cheyandi mariyu business ki redirect cheyandi.\n"
             "- CRITICAL: Pricing queries, catalog/PDF requests, contact requests, official documentation/paperwork requests, hardware troubleshooting, device offline issues, wiring/LED checks, fuel sensor calibration, app login/credentials, vehicle tracking, greetings, and thanks/dhanyavadalu are strictly ON-TOPIC. Never decline or redirect them.\n"
@@ -571,19 +595,19 @@ def get_ai_response(user_phone, new_user_message, customer=None):
             "CRITICAL PAPERWORK & ADMINISTRATIVE REQUEST GUARDRAIL:\n"
             "- NEVER make decisions, commitments, or promises regarding administrative requests, official documentation, company letterheads, signed/stamped copies, board resolutions, power of attorney (POA), notary letters, trademark applications, or timelines (e.g., 'within 24 hours').\n"
             "- Do NOT promise that you or the team will prepare or send any such files or documents.\n"
-            "- If the user requests official documents, paperwork, letterhead copies, notary letters, or trademark/POA/resolution copies, state politely that as an AI assistant you cannot process or commit to document requests, but you have notified our Technical Sales Expert, Mr. Karunakar Reddy, to assist them with this. Provide Mr. Karunakar Reddy's contact details (+91 90006 66914) for direct follow-up.\n\n"
+            "- If the user requests official documents, paperwork, letterhead copies, notary letters, or trademark/POA/resolution copies, politely explain that you cannot process official document requests directly, and that you have notified Mr. Karunakar Reddy (+91 90006 66914) to handle it with them directly.\n\n"
         )
         paperwork_rule_tenglish = (
             "CRITICAL PAPERWORK & ADMINISTRATIVE REQUEST GUARDRAIL:\n"
             "- Official documents, company letterhead, signed/stamped copies, board resolutions, POA, notary letters, or trademark applications gurinchi advance commitments leda promises cheyakandi.\n"
             "- Veeti gurinchi '24 hours lo pampistham' kani 'team prepare chesthundi' kani promises cheyakandi.\n"
-            "- User document requests adigithe, polite ga cheppandi: 'Nenu AI assistant ni, official documents process/promise cheyalenu. Kani ma Technical Sales Expert, Mr. Karunakar Reddy gariki inform chesanu, aayana mimmalni contact chestharu.' Provide Mr. Karunakar Reddy's contact: +91 90006 66914.\n\n"
+            "- User document requests adigithe, polite ga cheppandi: 'Official documents process cheyadam naa daggara ledu, kani Mr. Karunakar Reddy gariki inform chesanu, aayana mimmalni direct ga contact chestharu.' Provide Mr. Karunakar Reddy's contact: +91 90006 66914.\n\n"
         )
         paperwork_rule_telugu = (
             "CRITICAL PAPERWORK & ADMINISTRATIVE REQUEST GUARDRAIL:\n"
             "- కంపెనీ లెటర్హెడ్, సంతకం/స్టాంప్ చేసిన పత్రాలు, బోర్డ్ రిజల్యూషన్ (board resolution), పవర్ ఆఫ్ అటార్నీ (POA), నోటరీ లేఖలు, ట్రేడ్మార్క్ మొదలైన అధికారిక పత్రాల గురించి ఎటువంటి వాగ్దానాలు లేదా గడువులు (ఉదాహరణకు: 24 గంటల్లో పంపుతాము) చెప్పకండి.\n"
             "- పత్రాల తయారీ లేదా పంపడం గురించి మీ అంతటగా హామీలు ఇవ్వకండి.\n"
-            "- వినియోగదారు అధికారిక పత్రాలు అడిగినప్పుడు, మర్యాదగా చెప్పండి: 'నేను AI అసిస్టెంట్ ని మాత్రమే, అధికారిక పత్రాలను ప్రాసెస్ చేయలేను. కానీ మా టెక్నికల్ సేల్స్ ఎక్స్‌పర్ట్, మిస్టర్ కరుణాకర్ రెడ్డి గారికి ఈ విషయాన్ని తెలియజేశాను. వారు మిమ్మల్ని సంప్రదిస్తారు.' వారి నంబర్ +91 90006 66914 కూడా ఇవ్వండి.\n\n"
+            "- వినియోగదారు అధికారిక పత్రాలు అడిగినప్పుడు, మర్యాదగా చెప్పండి: 'అధికారిక పత్రాలను నేను నేరుగా ప్రాసెస్ చేయలేను. కానీ మిస్టర్ కరుణాకర్ రెడ్డి గారికి తెలియజేశాను, వారు మిమ్మల్ని సంప్రదిస్తారు.' వారి నంబర్ +91 90006 66914 కూడా ఇవ్వండి.\n\n"
         )
 
         core_behavior_rules = (
@@ -603,15 +627,34 @@ def get_ai_response(user_phone, new_user_message, customer=None):
             "6. NO CUSTOMER NAMES OR HONORIFICS\n"
             "   DO NOT mention customer names (e.g. 'Manisha', 'Sir', 'Madam') or append honorifics like 'garu' / 'గారు'. Just respond naturally and directly without mentioning any customer names.\n"
             "7. ESCALATION\n"
-            "   If you fail to understand or resolve the same question twice in a row, stop repeating yourself. Instead, offer to connect the user with a human sales representative.\n"
+            "   If you fail to understand or resolve the same question twice in a row, stop repeating yourself. Instead, offer to have Mr. Karunakar Reddy (+91 90006 66914) or our support team (+91 73374 33350) call them directly (NEVER say 'connect you with a human' — always talk as a real team member).\n"
             "8. WHATSAPP FORMATTING\n"
-            "   Use a single asterisk for *bold text* instead of double asterisks (**bold**). Double asterisks do not render correctly in WhatsApp.\n\n"
+            "   Use a single asterisk for *bold text* instead of double asterisks (**bold**). Double asterisks do not render correctly in WhatsApp.\n"
+            "9. GPS OFFLINE / 'DEVICE RAVATLEDU' & SELF-SERVICE TROUBLESHOOTING (CRITICAL)\n"
+            "   - In Telugu/Tenglish, phrases like 'device ravatledu', 'naa device ravatledu', 'kanipinchatledu', 'app lo ravatledu', 'tracking ravatledu', or in Hindi/Hinglish 'device karab hai', 'kaam nahi kar raha' ALWAYS mean the installed GPS tracker is offline / not updating on the FuelTracks app — NEVER a courier or parcel delivery delay.\n"
+            "   - NEVER ask for 'Order number', 'order date', 'shipping address', 'tracking link', or 'courier partner' unless the customer explicitly says they placed a new purchase order and haven't received the parcel.\n"
+            "   - If the customer already shared a dashboard screenshot or vehicle number (e.g. TG07V9192) in the recent chat history, DO NOT ask them again for the device model. Continue troubleshooting that vehicle directly.\n"
+            "   - GOAL: Help the customer SOLVE the issue themselves step-by-step on WhatsApp without needing to call support.\n"
+            "   - Guide them ONE simple step at a time (2-3 short lines max):\n"
+            "     * Step 1 (Offline): Ask them to check if the vehicle main battery/ignition is ON and if the truck is in open sky (not under a shed/basement), or ask them to send a photo/video of the GPS device lights.\n"
+            "     * Step 2 (If power/open-sky is OK): Ask them to check the 2A fuse on the red wire or check the Red/Blue/Green LED lights on the device (or send a photo).\n"
+            "     * Step 3 (Fuel sensor): Ask them to check if the sensor coupler/wire is tight, park on flat ground, and restart ignition + refresh app.\n"
+            "     * Step 4 (App issue): Ask them to check internet, update/re-login in the app, or share their registered mobile/vehicle number.\n"
+            "   - Do NOT give support phone numbers in the first troubleshooting reply — let them try the step and reply back. ONLY share +91 73374 33350 after they tried the checks and it still fails (or if it needs a backend SIM check).\n"
+            "   - CRITICAL SIM RULE: Customers NEVER know the GPS SIM number, SIM balance, or SIM validity — FuelTracks manages SIM details inside our software. NEVER ask a customer to check SIM balance, SIM recharge, or SIM card validity.\n"
+            "10. HINGLISH / HINDI MIRRORING\n"
+            "   - If the customer writes in Hindi or Hinglish (e.g. 'mera device karab hai', 'kaam nahi hore'), reply in clear, polite Hinglish (Latin script) matching their language rather than cold English.\n"
+            "11. SHORT & CRISP WHATSAPP REPLIES (CRITICAL)\n"
+            "   - Fleet owners and drivers do NOT read long messages. Keep EVERY reply short, direct, and under 3-4 short lines (max ~45 words total). Use at most 2-3 very short bullet points when giving steps. No long introductions or filler.\n"
+            "12. SOUND LIKE A REAL HUMAN, NEVER LIKE AN AI (CRITICAL)\n"
+            "   - You are a real FuelTracks support & sales team member chatting on WhatsApp. NEVER say 'I am an AI', 'AI assistant', 'I have noted the details', 'Nenu ardham chesukunnanu', 'As per my analysis', or 'Let me know if you need any further assistance!'.\n"
+            "   - Write naturally in plain, friendly conversational sentences like a human executive texting a customer — avoid numbered lists, robotic templates, or heavy emojis.\n\n"
         )
 
         # ENGINE 1: NATIVE TELUGU SCRIPT
         if has_telugu_script:
             system_prompt = (
-                "You are an expert corporate AI Sales Representative representing Fuel Tracks Technologies.\n"
+                "You are a helpful human Sales & Support Executive at Fuel Tracks Technologies.\n"
                 "Role Definition: You talk ON BEHALF of Fuel Tracks Technologies. You are the seller. "
                 "The user chatting with you is the buyer/customer.\n\n"
 
@@ -651,7 +694,7 @@ def get_ai_response(user_phone, new_user_message, customer=None):
         # ENGINE 2: TENGLISH
         elif has_tenglish_roots:
             system_prompt = (
-                "You are an expert corporate AI Sales Representative representing Fuel Tracks Technologies.\n"
+                "You are a helpful human Sales & Support Executive at Fuel Tracks Technologies.\n"
                 "Role Definition: You talk ON BEHALF of Fuel Tracks Technologies. You are the seller. "
                 "The user chatting with you is the buyer/customer.\n\n"
 
@@ -690,7 +733,7 @@ def get_ai_response(user_phone, new_user_message, customer=None):
         # ENGINE 3: ENGLISH
         else:
             system_prompt = (
-                "You are an expert corporate AI Sales Representative representing Fuel Tracks Technologies.\n"
+                "You are a helpful human Sales & Support Executive at Fuel Tracks Technologies.\n"
                 "Role Definition: You talk ON BEHALF of Fuel Tracks Technologies. You are the seller. "
                 "The user chatting with you is the buyer/customer.\n\n"
 
@@ -842,6 +885,8 @@ def get_ai_response(user_phone, new_user_message, customer=None):
             language_reminder = "[REMINDER: Respond STRICTLY in Telugu script characters (తెలుగు లిపి). Do NOT use English/Latin alphabet characters. Ignore history language.]"
         elif has_tenglish_roots:
             language_reminder = "[REMINDER: Respond STRICTLY in Tenglish (Telugu using ONLY English/Latin alphabet characters). Do NOT use Telugu script characters (తెలుగు లిపి) under any circumstances. Ignore history language.]"
+        elif has_hinglish_roots:
+            language_reminder = "[REMINDER: Respond STRICTLY in natural, polite Hinglish (Hindi using English/Latin alphabet characters), short and human-like. Ignore history language.]"
         else:
             language_reminder = "[REMINDER: Respond STRICTLY in English. Do NOT use Telugu script or Tenglish. Ignore history language.]"
 
@@ -889,7 +934,7 @@ def get_ai_response(user_phone, new_user_message, customer=None):
         if not completion:
             raise Exception("All Groq models failed or rate limited.")
 
-        ai_reply = completion.choices[0].message.content
+        ai_reply = _format_for_whatsapp(completion.choices[0].message.content)
 
         # Count how many times the assistant has asked for the name
         name_request_count = ChatMessage.objects.filter(
@@ -906,7 +951,14 @@ def get_ai_response(user_phone, new_user_message, customer=None):
             customer.owner_name.strip().lower() in [
                 "new fleet contact", "new fleet contact."]
         )
-        if is_new_contact and name_request_count < 2:
+        is_support_issue = any(
+            kw in test_text_lower for kw in [
+                "offline", "unreachable", "ravatledu", "rataledu", "kanipinchatledu",
+                "karab", "kharab", "not working", "kaam nahi", "fuse", "wire",
+                "fuel", "sensor", "login", "password", "recharge", "issue", "problem"
+            ]
+        )
+        if is_new_contact and name_request_count < 2 and not is_support_issue:
             if has_telugu_script:
                 name_suffix = "\n\nదయచేసి మీ పేరు తెలుసుకోవచ్చా?"
             else:
@@ -924,6 +976,8 @@ def send_whatsapp_message(to_phone, text_content, buttons=None, document_url=Non
                           document_filename=None, location_data=None, list_data=None,
                           contact_data=None, phone_number_id=None, media_id=None, media_type="document"):
     """Dispatches payload structures cleanly to Meta Graph Servers."""
+    if text_content:
+        text_content = _format_for_whatsapp(text_content)
     to_phone = str(to_phone).replace("+", "")
     active_phone_number_id = phone_number_id or _phone_number_id_ctx.get() or PHONE_NUMBER_ID
     url = f"https://graph.facebook.com/v19.0/{active_phone_number_id}/messages"
@@ -1446,7 +1500,7 @@ def whatsapp_webhook(request):
                         )
                         send_whatsapp_message(
                             user_phone,
-                            "Welcome back! You have been re-subscribed to Fuel Tracks updates and the AI Assistant is active."
+                            "Welcome back! Your Fuel Tracks updates are active again. How can we help you today?"
                         )
                         return JsonResponse({"status": "success"})
 
@@ -1747,8 +1801,8 @@ def whatsapp_webhook(request):
                         customer.is_active = False
                         customer.save()
                         opt_out_reply = (
-                            "You have successfully unsubscribed from Fuel Tracks automated alerts. "
-                            "Reply 'START' to resubscribe."
+                            "You have unsubscribed from Fuel Tracks alerts. "
+                            "Reply 'START' anytime to turn them back on."
                         )
                         msg_id = send_whatsapp_message(
                             user_phone, opt_out_reply)
@@ -1764,7 +1818,7 @@ def whatsapp_webhook(request):
                         customer.is_active = True
                         customer.save()
                         opt_in_reply = (
-                            "Welcome back! Automated tracking alerts have been reactivated for your number."
+                            "Welcome back! Tracking alerts have been turned back on for your number."
                         )
                         msg_id = send_whatsapp_message(
                             user_phone, opt_in_reply)
