@@ -1,0 +1,435 @@
+import json
+import os
+import tempfile
+from unittest.mock import MagicMock, patch
+from django.contrib.auth import get_user_model
+from django.test import Client, TestCase, override_settings
+from django.urls import reverse
+
+from bot.kpi_service import compute_kpi_report
+from bot.knowledge_service import (
+    format_knowledge_context,
+    invalidate_knowledge_cache,
+    rebuild_knowledge_index,
+    search_knowledge,
+)
+from bot.lead_service import capture_lead_qualification, format_customer_lead_context
+from bot.models import ChatFeedback, ChatMessage, FAQEntry, FleetCustomer, KnowledgeDocument
+from bot.tools_service import execute_tool_call, run_chat_with_tools
+
+
+class KnowledgeServiceTests(TestCase):
+    def setUp(self):
+        invalidate_knowledge_cache()
+
+    def test_faq_indexing_and_cache_invalidation(self):
+        FAQEntry.objects.create(
+            question="What is the warranty on Teltonika FMB920?",
+            answer="Teltonika FMB920 includes a 1-year standard hardware warranty.",
+            category="warranty",
+            keywords="teltonika, fmb920, warranty",
+            is_active=True,
+        )
+        hits = search_knowledge("teltonika fmb920 warranty")
+        self.assertTrue(any("warranty" in h["source"].lower() for h in hits))
+
+        ctx = format_knowledge_context("teltonika fmb920 warranty")
+        self.assertIn("RETRIEVED KNOWLEDGE BASE CONTEXT", ctx)
+        self.assertIn("1-year standard hardware warranty", ctx)
+
+    def test_knowledge_document_retrieval(self):
+        KnowledgeDocument.objects.create(
+            title="Mining AIS 140 Compliance SOP",
+            content="All sand and mineral transport vehicles in Telangana require AIS 140 GPS.",
+            is_active=True,
+        )
+        hits = search_knowledge("Telangana sand mineral AIS 140")
+        self.assertTrue(any("Mining AIS 140 Compliance SOP" in h["source"] for h in hits))
+
+    def test_offtopic_query_returns_no_hits(self):
+        rebuild_knowledge_index()
+        hits = search_knowledge("What is the weather in Hyderabad today?")
+        self.assertEqual(hits, [])
+
+    def test_cross_worker_cache_detects_direct_db_update(self):
+        faq = FAQEntry.objects.create(
+            question="Does FuelTracks support excavator tracking?",
+            answer="Yes, FuelTracks supports excavators and JCBs.",
+            category="excavator",
+            is_active=True,
+        )
+        hits1 = search_knowledge("excavator tracking")
+        self.assertTrue(len(hits1) > 0)
+
+        # Simulate another Gunicorn worker updating the DB without firing local signals
+        from django.utils import timezone
+        FAQEntry.objects.filter(pk=faq.pk).update(
+            answer="Yes, FuelTracks supports excavators, JCBs, and heavy earthmovers.",
+            updated_at=timezone.now(),
+        )
+        hits2 = search_knowledge("earthmovers")
+        self.assertTrue(any("earthmovers" in h["text"] for h in hits2))
+
+
+class ToolCallingServiceTests(TestCase):
+    @patch("bot.tools_service.get_http_session")
+    def test_execute_vehicle_status_tool(self, mock_session_fn):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            "success": True,
+            "vehicles": [
+                {
+                    "plate": "AP09BX1234",
+                    "imei": "869925070566102",
+                    "speed": 45,
+                    "ignition": True,
+                    "voltage": 24.1,
+                    "fuel_level": 180,
+                    "fuel_percent": 72,
+                    "lat": 17.385,
+                    "lng": 78.486,
+                    "last_seen": "2026-12-22T10:00:00Z",
+                }
+            ],
+        }
+        mock_session_fn.return_value.get.return_value = mock_resp
+
+        out = execute_tool_call(
+            "get_vehicle_live_status",
+            json.dumps({"vehicle_plate": "AP09BX1234"}),
+            "919876543210",
+        )
+        parsed = json.loads(out)
+        self.assertTrue(parsed["found"])
+        self.assertEqual(parsed["vehicles"][0]["plate"], "AP09BX1234")
+        self.assertEqual(parsed["vehicles"][0]["speed_kmh"], 45)
+
+    @patch("bot.tools_service.get_http_session")
+    def test_execute_credentials_tool(self, mock_session_fn):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            "success": True,
+            "accounts": [{"name": "Ravi", "username": "ravi_fleet", "password": "223344"}],
+        }
+        mock_session_fn.return_value.get.return_value = mock_resp
+
+        out = execute_tool_call("get_customer_credentials", "{}", "919876543210")
+        parsed = json.loads(out)
+        self.assertTrue(parsed["found"])
+        self.assertEqual(parsed["accounts"][0]["username"], "ravi_fleet")
+
+    @patch("bot.tools_service.get_http_session")
+    def test_run_chat_with_tools_executes_roundtrip(self, mock_session_fn):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            "success": True,
+            "vehicles": [{"plate": "TG07V9192", "speed": 0, "ignition": False}],
+        }
+        mock_session_fn.return_value.get.return_value = mock_resp
+
+        tool_call = MagicMock()
+        tool_call.id = "call_1"
+        tool_call.function.name = "get_vehicle_live_status"
+        tool_call.function.arguments = '{"vehicle_plate": "TG07V9192"}'
+
+        first_msg = MagicMock()
+        first_msg.content = ""
+        first_msg.tool_calls = [tool_call]
+        first_completion = MagicMock()
+        first_completion.choices = [MagicMock(message=first_msg)]
+
+        second_msg = MagicMock()
+        second_msg.content = "Your truck TG07V9192 is currently parked with ignition OFF."
+        second_msg.tool_calls = []
+        second_completion = MagicMock()
+        second_completion.choices = [MagicMock(message=second_msg)]
+
+        mock_ai = MagicMock()
+        mock_ai.chat.completions.create.side_effect = [first_completion, second_completion]
+
+        result = run_chat_with_tools(
+            ai_client=mock_ai,
+            models_to_try=["openai/gpt-oss-20b"],
+            messages_payload=[{"role": "user", "content": "Status of TG07V9192?"}],
+            user_phone="919876543210",
+        )
+        self.assertEqual(
+            result.choices[0].message.content,
+            "Your truck TG07V9192 is currently parked with ignition OFF.",
+        )
+        self.assertEqual(mock_ai.chat.completions.create.call_count, 2)
+
+
+class FeedbackLoopTests(TestCase):
+    def test_chat_feedback_creation(self):
+        msg = ChatMessage.objects.create(
+            phone_number="919876543210",
+            role="assistant",
+            content="Old inaccurate reply",
+        )
+        fb = ChatFeedback.objects.create(
+            chat_message=msg,
+            phone_number="919876543210",
+            user_query="Do you support 24V trucks?",
+            bot_reply=msg.content,
+            rating="needs_fix",
+            corrected_reply="Yes, FuelTracks GPS trackers support 9V-90V DC including 24V trucks.",
+        )
+        self.assertEqual(fb.rating, "needs_fix")
+        self.assertFalse(fb.promoted_to_faq)
+
+
+class LeadQualificationAndKPITests(TestCase):
+    def test_capture_lead_qualification_and_no_overwrite(self):
+        customer = FleetCustomer.objects.create(
+            phone_number="919876543210",
+            owner_name="Ramesh",
+        )
+        updated = capture_lead_qualification(
+            customer,
+            "Need AIS 140 GPS for 12 tippers in Telangana",
+        )
+        self.assertEqual(updated["state"], "Telangana")
+        self.assertEqual(updated["vehicle_count"], 12)
+        self.assertEqual(updated["vehicle_type"], "Tipper")
+        self.assertEqual(updated["interested_product"], "AIS 140 GPS")
+
+        # Subsequent message should not overwrite already-captured state
+        updated2 = capture_lead_qualification(customer, "We also operate in Tamil Nadu")
+        self.assertNotIn("state", updated2)
+        customer.refresh_from_db()
+        self.assertEqual(customer.state, "Telangana")
+
+        ctx = format_customer_lead_context(customer)
+        self.assertIn("State: Telangana", ctx)
+        self.assertIn("Fleet Size: 12 vehicles", ctx)
+
+    def test_compute_kpi_report(self):
+        c1 = FleetCustomer.objects.create(
+            phone_number="919000000001",
+            state="Telangana",
+            vehicle_count=5,
+        )
+        c2 = FleetCustomer.objects.create(
+            phone_number="919000000002",
+            is_bot_paused=True,
+        )
+        ChatMessage.objects.create(phone_number=c1.phone_number, role="user", content="device ravatledu")
+        ChatMessage.objects.create(phone_number=c2.phone_number, role="user", content="device offline")
+
+        report = compute_kpi_report(days=7)
+        self.assertEqual(report["leads"]["new_leads"], 2)
+        self.assertEqual(report["leads"]["qualified_leads"], 1)
+        self.assertEqual(report["leads"]["qualification_rate_pct"], 50.0)
+        self.assertEqual(report["support"]["support_conversations"], 2)
+        self.assertEqual(report["support"]["self_service_resolved"], 1)
+        self.assertEqual(report["support"]["self_service_rate_pct"], 50.0)
+
+
+class ResilienceAndEdgeCaseTests(TestCase):
+    @patch("bot.tools_service.get_http_session")
+    def test_tool_timeout_and_404_handled_gracefully(self, mock_session_fn):
+        import requests
+        mock_session_fn.return_value.get.side_effect = requests.Timeout("Connection timed out")
+        out = execute_tool_call("get_vehicle_live_status", "{}", "919876543210")
+        parsed = json.loads(out)
+        self.assertFalse(parsed["found"])
+        self.assertIn("timed out", parsed["error"])
+
+        mock_404 = MagicMock(status_code=404)
+        mock_session_fn.return_value.get.side_effect = None
+        mock_session_fn.return_value.get.return_value = mock_404
+        out_cred = execute_tool_call("get_customer_credentials", "{}", "919876543210")
+        self.assertFalse(json.loads(out_cred)["found"])
+
+    def test_run_chat_with_tools_400_fallback_and_max_rounds(self):
+        mock_ai = MagicMock()
+        plain_msg = MagicMock(content="Fallback plain reply", tool_calls=[])
+        plain_completion = MagicMock(choices=[MagicMock(message=plain_msg)])
+        # First call raises 400 tool_use_failed; retry without tools succeeds
+        mock_ai.chat.completions.create.side_effect = [
+            Exception("Error code: 400 - tool_use_failed"),
+            plain_completion,
+        ]
+        res = run_chat_with_tools(
+            ai_client=mock_ai,
+            models_to_try=["openai/gpt-oss-20b"],
+            messages_payload=[{"role": "user", "content": "Hi"}],
+            user_phone="919876543210",
+        )
+        self.assertEqual(res.choices[0].message.content, "Fallback plain reply")
+
+        # Verify max_rounds=1 stops infinite tool_calls cleanly
+        tc = MagicMock()
+        tc.id = "call_loop"
+        tc.function.name = "search_knowledge_base"
+        tc.function.arguments = '{"query": "ais 140"}'
+        loop_msg = MagicMock(content="", tool_calls=[tc])
+        loop_completion = MagicMock(choices=[MagicMock(message=loop_msg)])
+        mock_ai.chat.completions.create.side_effect = [loop_completion, loop_completion]
+        res_loop = run_chat_with_tools(
+            ai_client=mock_ai,
+            models_to_try=["openai/gpt-oss-20b"],
+            messages_payload=[{"role": "user", "content": "Hi"}],
+            user_phone="919876543210",
+            max_rounds=1,
+        )
+        self.assertIsNotNone(res_loop)
+
+    def test_corrupt_pdf_skipped_without_crashing(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bad_pdf = os.path.join(tmpdir, "corrupt_catalog.pdf")
+            with open(bad_pdf, "wb") as f:
+                f.write(b"NOT_A_REAL_PDF_BYTES")
+            with override_settings(MEDIA_ROOT=tmpdir):
+                stats = rebuild_knowledge_index()
+                self.assertGreaterEqual(stats["total_chunks"], 0)
+
+    def test_plate_prefix_not_misread_as_state_and_tenglish_lead(self):
+        c1 = FleetCustomer.objects.create(phone_number="919111111111")
+        u1 = capture_lead_qualification(c1, "Track AP 09 BX 1234")
+        self.assertNotIn("state", u1)
+
+        c2 = FleetCustomer.objects.create(phone_number="919222222222")
+        u2 = capture_lead_qualification(c2, "Telangana lo 5 tippers ki AIS 140 GPS kavali")
+        self.assertEqual(u2["state"], "Telangana")
+        self.assertEqual(u2["vehicle_count"], 5)
+        self.assertEqual(u2["vehicle_type"], "Tipper")
+        self.assertEqual(u2["interested_product"], "AIS 140 GPS")
+
+
+class AdminAndSecurityTests(TestCase):
+    def setUp(self):
+        self.client = Client()
+        User = get_user_model()
+        self.admin_user = User.objects.create_superuser(
+            username="qa_admin", email="qa@example.com", password="qa_password_123"
+        )
+
+    def test_kpi_report_requires_auth_and_handles_invalid_days(self):
+        resp_unauth = self.client.get("/admin/bot/fleetcustomer/kpi-report/")
+        self.assertEqual(resp_unauth.status_code, 302)
+
+        self.client.force_login(self.admin_user)
+        resp = self.client.get("/admin/bot/fleetcustomer/kpi-report/?days=invalid")
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertEqual(data["window_days"], 7)
+        self.assertIn("leads", data)
+        self.assertIn("support", data)
+
+    def test_admin_flag_and_promote_to_faq_workflow(self):
+        self.client.force_login(self.admin_user)
+        ChatMessage.objects.create(
+            phone_number="919333333333",
+            role="user",
+            content="Do you have waterproof trackers?",
+        )
+        bot_msg = ChatMessage.objects.create(
+            phone_number="919333333333",
+            role="assistant",
+            content="Incomplete answer",
+        )
+        self.client.post(
+            "/admin/bot/chatmessage/",
+            {"action": "flag_for_feedback", "_selected_action": [str(bot_msg.pk)]},
+        )
+        fb = ChatFeedback.objects.get(chat_message=bot_msg)
+        self.assertEqual(fb.user_query, "Do you have waterproof trackers?")
+
+        fb.corrected_reply = "Yes, our 3G WCDMA and AIS 140 trackers are IP67 waterproof."
+        fb.save()
+        self.client.post(
+            "/admin/bot/chatfeedback/",
+            {"action": "promote_to_faq", "_selected_action": [str(fb.pk)]},
+        )
+        fb.refresh_from_db()
+        self.assertTrue(fb.promoted_to_faq)
+        self.assertTrue(FAQEntry.objects.filter(question="Do you have waterproof trackers?").exists())
+
+    @patch("bot.views.os.getenv")
+    def test_webhook_rejects_invalid_signature(self, mock_getenv):
+        mock_getenv.side_effect = lambda key, default=None: {
+            "WHATSAPP_APP_SECRET": "real_secret_key",
+            "VERIFY_TOKEN": "verify_tok",
+        }.get(key, default)
+
+        resp = self.client.post(
+            reverse("whatsapp_webhook"),
+            data=json.dumps({"object": "whatsapp_business_account"}),
+            content_type="application/json",
+            HTTP_X_HUB_SIGNATURE_256="sha256=0000000000000000000000000000000000000000000000000000000000000000",
+        )
+        self.assertIn(resp.status_code, (401, 403))
+
+    def test_kpi_dashboard_get_and_inline_train_faq(self):
+        fb = ChatFeedback.objects.create(
+            phone_number="919444444444",
+            user_query="Do you support 24V tippers?",
+            bot_reply="Unclear reply",
+            rating="needs_fix",
+        )
+        self.client.force_login(self.admin_user)
+
+        get_resp = self.client.get("/admin/bot/fleetcustomer/kpi-dashboard/?days=30")
+        self.assertEqual(get_resp.status_code, 200)
+        self.assertContains(get_resp, "Do you support 24V tippers?")
+
+        post_resp = self.client.post(
+            "/admin/bot/fleetcustomer/kpi-dashboard/?days=30",
+            {
+                "action": "train_faq",
+                "feedback_id": str(fb.pk),
+                "corrected_reply": "Yes, all FuelTracks GPS trackers support 9V-90V DC including 24V tippers.",
+            },
+        )
+        self.assertEqual(post_resp.status_code, 302)
+        fb.refresh_from_db()
+        self.assertTrue(fb.promoted_to_faq)
+        self.assertTrue(FAQEntry.objects.filter(question="Do you support 24V tippers?").exists())
+
+
+class AsyncQueueLiveEvalAndProactiveTests(TestCase):
+    @override_settings(WEBHOOK_ASYNC=True)
+    def test_async_webhook_queue_executes_background_task(self):
+        from bot.async_queue import submit_webhook_task
+        ran = []
+        fut = submit_webhook_task(lambda x: ran.append(x), "ok")
+        fut.result(timeout=5)
+        self.assertEqual(ran, ["ok"])
+
+    def test_seed_specs_command_populates_knowledge_docs(self):
+        from django.core.management import call_command
+        call_command("index_knowledge", seed=True, seed_specs=True)
+        self.assertGreaterEqual(KnowledgeDocument.objects.count(), 5)
+        hits = search_knowledge("Teltonika FMB920 24V heavy trucks")
+        self.assertTrue(any("Teltonika" in h["source"] for h in hits))
+
+    @patch("bot.views.get_ai_response")
+    def test_evaluate_live_prompts_catches_guardrail_violations(self, mock_ai):
+        from bot.management.commands.eval_chatbot import evaluate_live_prompts
+        mock_ai.side_effect = [
+            "జీపిఎస్ ట్రాకర్లు అందుబాటులో ఉన్నాయి.",
+            "It costs ₹5,500 only.",  # Should FAIL pricing guardrail
+            "Please check if your vehicle battery and ignition are ON.",
+        ]
+        passed, failed, _ = evaluate_live_prompts()
+        self.assertEqual(passed, 2)
+        self.assertEqual(failed, 1)
+
+    @patch("bot.views.send_whatsapp_message", return_value="wamid_proactive_1")
+    def test_proactive_renewal_and_cooldown(self, mock_send):
+        from bot.proactive_service import send_proactive_renewal_reminder
+
+        cust = FleetCustomer.objects.create(phone_number="919555555555", is_active=True)
+        res1 = send_proactive_renewal_reminder(cust, "AP09BX1234", 7)
+        self.assertTrue(res1["sent"])
+        self.assertEqual(mock_send.call_count, 1)
+
+        # Second proactive message within 24h must be blocked by cooldown
+        res2 = send_proactive_renewal_reminder(cust, "AP09BX1234", 6)
+        self.assertFalse(res2["sent"])
+        self.assertEqual(res2["reason"], "cooldown_active")

@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/6.0/ref/settings/
 """
 
 import os
+import sys
 from pathlib import Path
 from dotenv import load_dotenv
 try:
@@ -38,6 +39,13 @@ SECRET_KEY = os.getenv('DJANGO_SECRET_KEY', 'django-insecure-l*@gth%5hoh5cnm6-v7
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.getenv('DJANGO_DEBUG', 'False').lower() in ('true', '1', 't', 'y', 'yes')
+
+# Process WhatsApp webhook payloads asynchronously in production (<50ms ACK to Meta),
+# while staying synchronous during `manage.py test` for deterministic test assertions.
+WEBHOOK_ASYNC = os.getenv(
+    'WEBHOOK_ASYNC',
+    'False' if 'test' in sys.argv else 'True'
+).lower() in ('true', '1', 't', 'y', 'yes')
 
 ALLOWED_HOSTS = [h.strip() for h in os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1,.onrender.com,.ngrok-free.dev').split(',') if h.strip()]
 

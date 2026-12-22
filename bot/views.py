@@ -847,6 +847,23 @@ def get_ai_response(user_phone, new_user_message, customer=None):
             )
             system_prompt += template_context
 
+        # Inject known customer lead profile so the bot doesn't re-ask captured details
+        try:
+            from bot.lead_service import format_customer_lead_context
+            lead_context = format_customer_lead_context(customer)
+            if lead_context:
+                system_prompt += lead_context
+        except Exception as lead_err:
+            print(f"[WARNING] Lead context injection skipped: {lead_err}")
+
+        # Inject RAG knowledge snippets from PDF catalogs, FAQs, and KnowledgeDocuments
+        try:
+            from bot.knowledge_service import format_knowledge_context
+            rag_context = format_knowledge_context(new_user_message, top_k=3, max_chars=1200)
+            if rag_context:
+                system_prompt += rag_context
+        except Exception as rag_err:
+            print(f"[WARNING] Knowledge retrieval skipped: {rag_err}")
 
         # Fetch history. To ensure stable sorting, we order by '-id' (newest
         # first).
@@ -915,21 +932,14 @@ def get_ai_response(user_phone, new_user_message, customer=None):
                 "qwen/qwen3.6-27b"
             ]
 
-        completion = None
-        for model_name in models_to_try:
-            try:
-                completion = ai_client.chat.completions.create(
-                    model=model_name,
-                    messages=messages_payload,
-                    temperature=0.1,
-                )
-                break
-            except Exception as model_err:
-                err_str = str(model_err)
-                if "413" in err_str or "rate_limit" in err_str or "tokens per minute" in err_str:
-                    print(f"[INFO] Groq model '{model_name}' TPM limit exceeded. Retrying with next model...")
-                else:
-                    print(f"[WARNING] Groq call failed on model '{model_name}': {model_err}. Retrying with next model...")
+        from bot.tools_service import run_chat_with_tools
+        completion = run_chat_with_tools(
+            ai_client=ai_client,
+            models_to_try=models_to_try,
+            messages_payload=messages_payload,
+            user_phone=user_phone,
+            temperature=0.1,
+        )
 
         if not completion:
             raise Exception("All Groq models failed or rate limited.")
@@ -1327,9 +1337,7 @@ def whatsapp_webhook(request):
             return HttpResponse(challenge, content_type="text/plain")
         return HttpResponse("Verification Token Mismatch", status=403)
 
-    elif request.method == "POST":
-        # Webhook security: verify X-Hub-Signature-256 header if secret is
-        # configured
+    if request.method == "POST":
         app_secret = os.getenv("WHATSAPP_APP_SECRET")
         if app_secret:
             signature = request.headers.get("X-Hub-Signature-256")
@@ -1348,6 +1356,26 @@ def whatsapp_webhook(request):
 
         try:
             data = json.loads(request.body.decode('utf-8'))
+        except Exception as e:
+            print(f"[ERROR] Invalid JSON webhook payload: {e}")
+            return JsonResponse({"status": "error"}, status=400)
+
+        domain_url = request.scheme + "://" + request.get_host()
+        from django.conf import settings as django_settings
+        if getattr(django_settings, "WEBHOOK_ASYNC", False):
+            from bot.async_queue import submit_webhook_task
+            submit_webhook_task(_handle_whatsapp_post_sync, data, domain_url)
+            return JsonResponse({"status": "success"})
+
+        return _handle_whatsapp_post_sync(data, domain_url)
+
+    return HttpResponse("Method not allowed", status=405)
+
+
+def _handle_whatsapp_post_sync(data, domain_url):
+    """Executes the validated WhatsApp webhook payload."""
+    if True:
+        try:
             if "object" in data and data["object"] == "whatsapp_business_account":
                 entry = data.get("entry", [{}])[0]
                 changes = entry.get("changes", [{}])[0]
@@ -1394,7 +1422,6 @@ def whatsapp_webhook(request):
                         user_phone = '91' + clean_phone[1:]
                     else:
                         user_phone = clean_phone
-                    domain_url = request.scheme + "://" + request.get_host()
 
                     # Deduplicate Meta webhook replays using Database (persists
                     # across container restarts/processes)
@@ -2059,6 +2086,13 @@ def whatsapp_webhook(request):
                                 updated = True
                             if updated:
                                 customer.save()
+
+                        # Auto-capture lead qualification fields (state, vehicle_count, vehicle_type, interested_product)
+                        try:
+                            from bot.lead_service import capture_lead_qualification
+                            capture_lead_qualification(customer, user_text)
+                        except Exception as lead_cap_err:
+                            print(f"[WARNING] Lead qualification capture skipped: {lead_cap_err}")
 
                         # Process message through AI engine
                         bot_reply = get_ai_response(

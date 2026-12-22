@@ -10,7 +10,7 @@ import json
 import requests
 import threading
 import time
-from .models import ChatMessage, FleetCustomer, BroadcastTask, BroadcastRecipient, AdCampaign, WhatsAppTemplate, AgentNotificationLog
+from .models import ChatMessage, FleetCustomer, BroadcastTask, BroadcastRecipient, AdCampaign, WhatsAppTemplate, AgentNotificationLog, FAQEntry, KnowledgeDocument, ChatFeedback
 
 
 @admin.register(AdCampaign)
@@ -111,13 +111,119 @@ class ChatMessageAdmin(admin.ModelAdmin):
     search_fields = ('phone_number', 'content')
     list_display_links = ('timestamp',)
     ordering = ('-timestamp',)
-    actions = ['export_selected_excel']
+    actions = ['export_selected_excel', 'flag_for_feedback']
+
+    @admin.action(description="Flag selected bot replies for Feedback / Training")
+    def flag_for_feedback(self, request, queryset):
+        created_count = 0
+        for msg in queryset.filter(role='assistant'):
+            prev_user = (
+                ChatMessage.objects.filter(
+                    phone_number=msg.phone_number,
+                    role='user',
+                    id__lt=msg.id
+                )
+                .order_by('-id')
+                .first()
+            )
+            ChatFeedback.objects.create(
+                chat_message=msg,
+                phone_number=msg.phone_number,
+                user_query=prev_user.content if prev_user else "(No preceding user message)",
+                bot_reply=msg.content,
+                rating='needs_fix',
+                reviewed_by=request.user.username if request.user else '',
+            )
+            created_count += 1
+        if created_count:
+            self.message_user(
+                request,
+                f"Flagged {created_count} bot replies into Chat Feedback & Evaluations.",
+                level=messages.SUCCESS
+            )
+        else:
+            self.message_user(
+                request,
+                "Please select assistant (bot) messages to flag for feedback.",
+                level=messages.WARNING
+            )
 
     def phone_number_link(self, obj):
         from django.utils.html import format_html
         url = f"/admin/bot/fleetcustomer/live-chat/?phone={obj.phone_number}"
         return format_html('<a href="{}">{}</a>', url, obj.phone_number)
     phone_number_link.short_description = "Phone Number"
+
+    def kpi_report_view(self, request):
+        from bot.kpi_service import compute_kpi_report
+        try:
+            days = int(request.GET.get('days', 7))
+        except (TypeError, ValueError):
+            days = 7
+        return JsonResponse(compute_kpi_report(days=days))
+
+    def kpi_dashboard_view(self, request):
+        from bot.kpi_service import compute_kpi_report
+        from bot.knowledge_service import rebuild_knowledge_index
+
+        try:
+            days = int(request.GET.get('days', 7))
+        except (TypeError, ValueError):
+            days = 7
+
+        if request.method == 'POST':
+            action = request.POST.get('action')
+            if action == 'rebuild_index':
+                stats = rebuild_knowledge_index()
+                self.message_user(
+                    request,
+                    f"RAG Knowledge Index rebuilt: {stats['total_chunks']} chunks, {stats['unique_terms']} terms.",
+                    level=messages.SUCCESS,
+                )
+            elif action == 'train_faq':
+                fb_id = request.POST.get('feedback_id')
+                corrected = (request.POST.get('corrected_reply') or '').strip()
+                fb = ChatFeedback.objects.filter(pk=fb_id).first()
+                if fb and corrected:
+                    FAQEntry.objects.create(
+                        question=fb.user_query.strip(),
+                        answer=corrected,
+                        category='feedback_trained',
+                        language='all',
+                        is_active=True,
+                    )
+                    fb.corrected_reply = corrected
+                    fb.promoted_to_faq = True
+                    fb.rating = 'good'
+                    if request.user:
+                        fb.reviewed_by = request.user.username
+                    fb.save()
+                    self.message_user(
+                        request,
+                        "Saved corrected reply, promoted to FAQ, and refreshed RAG index.",
+                        level=messages.SUCCESS,
+                    )
+                else:
+                    self.message_user(
+                        request,
+                        "Please enter a corrected reply before training.",
+                        level=messages.WARNING,
+                    )
+            return redirect(f"{request.path}?days={days}")
+
+        report = compute_kpi_report(days=days)
+        pending_feedback = ChatFeedback.objects.filter(
+            promoted_to_faq=False,
+            rating__in=['bad', 'needs_fix'],
+        ).order_by('-created_at')[:20]
+
+        context = {
+            **self.admin_site.each_context(request),
+            'days': days,
+            'report': report,
+            'pending_feedback': pending_feedback,
+        }
+        return render(request, 'admin/kpi_dashboard.html', context)
 
     def get_urls(self):
         from django.urls import path
@@ -245,6 +351,77 @@ class AgentNotificationLogAdmin(admin.ModelAdmin):
         url = f"/admin/bot/fleetcustomer/live-chat/?phone={obj.phone_number}"
         return format_html('<a href="{}">{}</a>', url, obj.phone_number)
     phone_number_link.short_description = "Phone Number"
+
+    def kpi_report_view(self, request):
+        from bot.kpi_service import compute_kpi_report
+        try:
+            days = int(request.GET.get('days', 7))
+        except (TypeError, ValueError):
+            days = 7
+        return JsonResponse(compute_kpi_report(days=days))
+
+    def kpi_dashboard_view(self, request):
+        from bot.kpi_service import compute_kpi_report
+        from bot.knowledge_service import rebuild_knowledge_index
+
+        try:
+            days = int(request.GET.get('days', 7))
+        except (TypeError, ValueError):
+            days = 7
+
+        if request.method == 'POST':
+            action = request.POST.get('action')
+            if action == 'rebuild_index':
+                stats = rebuild_knowledge_index()
+                self.message_user(
+                    request,
+                    f"RAG Knowledge Index rebuilt: {stats['total_chunks']} chunks, {stats['unique_terms']} terms.",
+                    level=messages.SUCCESS,
+                )
+            elif action == 'train_faq':
+                fb_id = request.POST.get('feedback_id')
+                corrected = (request.POST.get('corrected_reply') or '').strip()
+                fb = ChatFeedback.objects.filter(pk=fb_id).first()
+                if fb and corrected:
+                    FAQEntry.objects.create(
+                        question=fb.user_query.strip(),
+                        answer=corrected,
+                        category='feedback_trained',
+                        language='all',
+                        is_active=True,
+                    )
+                    fb.corrected_reply = corrected
+                    fb.promoted_to_faq = True
+                    fb.rating = 'good'
+                    if request.user:
+                        fb.reviewed_by = request.user.username
+                    fb.save()
+                    self.message_user(
+                        request,
+                        "Saved corrected reply, promoted to FAQ, and refreshed RAG index.",
+                        level=messages.SUCCESS,
+                    )
+                else:
+                    self.message_user(
+                        request,
+                        "Please enter a corrected reply before training.",
+                        level=messages.WARNING,
+                    )
+            return redirect(f"{request.path}?days={days}")
+
+        report = compute_kpi_report(days=days)
+        pending_feedback = ChatFeedback.objects.filter(
+            promoted_to_faq=False,
+            rating__in=['bad', 'needs_fix'],
+        ).order_by('-created_at')[:20]
+
+        context = {
+            **self.admin_site.each_context(request),
+            'days': days,
+            'report': report,
+            'pending_feedback': pending_feedback,
+        }
+        return render(request, 'admin/kpi_dashboard.html', context)
 
     def get_urls(self):
         urls = super().get_urls()
@@ -937,12 +1114,16 @@ class FleetCustomerAdmin(admin.ModelAdmin):
         'owner_name',
         'phone_number_link',
         'truck_number',
+        'state',
+        'vehicle_count',
+        'vehicle_type',
+        'interested_product',
         'is_active',
         'is_bot_paused',
         'referred_by',
         'created_at')
-    list_filter = ('is_active', 'is_bot_paused', 'referred_by')
-    search_fields = ('owner_name', 'phone_number', 'truck_number')
+    list_filter = ('is_active', 'is_bot_paused', 'state', 'interested_product', 'referred_by')
+    search_fields = ('owner_name', 'phone_number', 'truck_number', 'state', 'interested_product')
 
     def phone_number_link(self, obj):
         from django.utils.html import format_html
@@ -950,11 +1131,92 @@ class FleetCustomerAdmin(admin.ModelAdmin):
         return format_html('<a href="{}">{}</a>', url, obj.phone_number)
     phone_number_link.short_description = "Phone Number"
 
+    def kpi_report_view(self, request):
+        from bot.kpi_service import compute_kpi_report
+        try:
+            days = int(request.GET.get('days', 7))
+        except (TypeError, ValueError):
+            days = 7
+        return JsonResponse(compute_kpi_report(days=days))
+
+    def kpi_dashboard_view(self, request):
+        from bot.kpi_service import compute_kpi_report
+        from bot.knowledge_service import rebuild_knowledge_index
+
+        try:
+            days = int(request.GET.get('days', 7))
+        except (TypeError, ValueError):
+            days = 7
+
+        if request.method == 'POST':
+            action = request.POST.get('action')
+            if action == 'rebuild_index':
+                stats = rebuild_knowledge_index()
+                self.message_user(
+                    request,
+                    f"RAG Knowledge Index rebuilt: {stats['total_chunks']} chunks, {stats['unique_terms']} terms.",
+                    level=messages.SUCCESS,
+                )
+            elif action == 'train_faq':
+                fb_id = request.POST.get('feedback_id')
+                corrected = (request.POST.get('corrected_reply') or '').strip()
+                fb = ChatFeedback.objects.filter(pk=fb_id).first()
+                if fb and corrected:
+                    FAQEntry.objects.create(
+                        question=fb.user_query.strip(),
+                        answer=corrected,
+                        category='feedback_trained',
+                        language='all',
+                        is_active=True,
+                    )
+                    fb.corrected_reply = corrected
+                    fb.promoted_to_faq = True
+                    fb.rating = 'good'
+                    if request.user:
+                        fb.reviewed_by = request.user.username
+                    fb.save()
+                    self.message_user(
+                        request,
+                        "Saved corrected reply, promoted to FAQ, and refreshed RAG index.",
+                        level=messages.SUCCESS,
+                    )
+                else:
+                    self.message_user(
+                        request,
+                        "Please enter a corrected reply before training.",
+                        level=messages.WARNING,
+                    )
+            return redirect(f"{request.path}?days={days}")
+
+        report = compute_kpi_report(days=days)
+        pending_feedback = ChatFeedback.objects.filter(
+            promoted_to_faq=False,
+            rating__in=['bad', 'needs_fix'],
+        ).order_by('-created_at')[:20]
+
+        context = {
+            **self.admin_site.each_context(request),
+            'days': days,
+            'report': report,
+            'pending_feedback': pending_feedback,
+        }
+        return render(request, 'admin/kpi_dashboard.html', context)
+
     change_list_template = "admin/fleetcustomer_changelist.html"
 
     def get_urls(self):
         urls = super().get_urls()
         custom_urls = [
+            path(
+                'kpi-dashboard/',
+                self.admin_site.admin_view(
+                    self.kpi_dashboard_view),
+                name='bot_fleetcustomer_kpi_dashboard'),
+            path(
+                'kpi-report/',
+                self.admin_site.admin_view(
+                    self.kpi_report_view),
+                name='bot_fleetcustomer_kpi_report'),
             path(
                 'upload-excel/',
                 self.admin_site.admin_view(
@@ -2007,4 +2269,80 @@ class BroadcastRecipientAdmin(admin.ModelAdmin):
         from django.utils.html import format_html
         return format_html('<a href="/admin/bot/broadcasttask/{}/change/">Task #{} ({})</a>', obj.task.id, obj.task.id, obj.task.template_name)
     task_link.short_description = 'Task'
+
+
+@admin.register(FAQEntry)
+class FAQEntryAdmin(admin.ModelAdmin):
+    list_display = ('id', 'category', 'language', 'question_short', 'is_active', 'hit_count', 'updated_at')
+    list_filter = ('is_active', 'language', 'category')
+    search_fields = ('question', 'answer', 'keywords', 'category')
+    actions = ['rebuild_rag_index']
+
+    def question_short(self, obj):
+        return obj.question[:75] + ('...' if len(obj.question) > 75 else '')
+    question_short.short_description = 'Question'
+
+    @admin.action(description="Rebuild RAG Knowledge Index now")
+    def rebuild_rag_index(self, request, queryset):
+        from bot.knowledge_service import rebuild_knowledge_index
+        stats = rebuild_knowledge_index()
+        self.message_user(
+            request,
+            f"Knowledge index rebuilt: {stats['total_chunks']} chunks, {stats['unique_terms']} terms.",
+            level=messages.SUCCESS,
+        )
+
+
+@admin.register(KnowledgeDocument)
+class KnowledgeDocumentAdmin(admin.ModelAdmin):
+    list_display = ('id', 'title', 'source_file', 'is_active', 'updated_at')
+    list_filter = ('is_active',)
+    search_fields = ('title', 'source_file', 'content')
+
+
+@admin.register(ChatFeedback)
+class ChatFeedbackAdmin(admin.ModelAdmin):
+    list_display = ('id', 'phone_number', 'rating', 'promoted_to_faq', 'query_short', 'reviewed_by', 'created_at')
+    list_filter = ('rating', 'promoted_to_faq', 'created_at')
+    search_fields = ('phone_number', 'user_query', 'bot_reply', 'corrected_reply', 'notes')
+    readonly_fields = ('created_at', 'updated_at')
+    actions = ['promote_to_faq']
+
+    def query_short(self, obj):
+        return obj.user_query[:60] + ('...' if len(obj.user_query) > 60 else '')
+    query_short.short_description = 'User Query'
+
+    @admin.action(description="Promote corrected reply to FAQ & Train Bot")
+    def promote_to_faq(self, request, queryset):
+        promoted = 0
+        for fb in queryset:
+            answer_text = (fb.corrected_reply or "").strip()
+            if not answer_text:
+                continue
+            FAQEntry.objects.create(
+                question=fb.user_query.strip(),
+                answer=answer_text,
+                category='feedback_trained',
+                language='all',
+                is_active=True,
+            )
+            fb.promoted_to_faq = True
+            fb.rating = 'good' if fb.rating == 'good' else 'needs_fix'
+            if request.user and not fb.reviewed_by:
+                fb.reviewed_by = request.user.username
+            fb.save()
+            promoted += 1
+
+        if promoted:
+            self.message_user(
+                request,
+                f"Promoted {promoted} feedback entries to active FAQs and refreshed the RAG index.",
+                level=messages.SUCCESS,
+            )
+        else:
+            self.message_user(
+                request,
+                "No entries had a 'corrected_reply' filled in. Please add a corrected reply first.",
+                level=messages.WARNING,
+            )
 

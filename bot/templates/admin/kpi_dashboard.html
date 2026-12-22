@@ -1,0 +1,102 @@
+{% extends "admin/base_site.html" %}
+{% block title %}FuelTracks Chatbot KPI &amp; Training Dashboard{% endblock %}
+
+{% block content %}
+<style>
+  .ft-wrap { max-width: 1180px; margin: 16px 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  .ft-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 18px; }
+  .ft-tabs a { display: inline-block; padding: 6px 12px; border-radius: 6px; text-decoration: none; border: 1px solid #d1d5db; color: #374151; margin-right: 6px; font-size: 13px; }
+  .ft-tabs a.active { background: #4f46e5; color: #fff; border-color: #4f46e5; }
+  .ft-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 24px; }
+  .ft-card { background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 16px; box-shadow: 0 1px 2px rgba(0,0,0,0.04); }
+  .ft-card-label { font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: #6b7280; margin-bottom: 6px; }
+  .ft-card-val { font-size: 28px; font-weight: 700; color: #111827; }
+  .ft-card-sub { font-size: 12px; color: #4b5563; margin-top: 6px; }
+  .ft-section { background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 18px; margin-bottom: 20px; }
+  .ft-btn { background: #4f46e5; color: #fff; border: none; padding: 7px 14px; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 600; }
+  .ft-btn-green { background: #059669; }
+  .ft-table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+  .ft-table th, .ft-table td { text-align: left; padding: 10px; border-bottom: 1px solid #e5e7eb; vertical-align: top; font-size: 13px; }
+  .ft-textarea { width: 100%; min-height: 60px; padding: 6px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 13px; box-sizing: border-box; }
+</style>
+
+<div class="ft-wrap">
+  <div class="ft-header">
+    <div>
+      <h1 style="margin:0;">FuelTracks Chatbot — KPI &amp; Training Dashboard</h1>
+      <p style="margin:4px 0 0; color:#6b7280;">Last {{ days }} days &bull; <a href="/admin/bot/fleetcustomer/">Back to Fleet Customers</a></p>
+    </div>
+    <div class="ft-tabs">
+      <a href="?days=7" class="{% if days == 7 %}active{% endif %}">Last 7 Days</a>
+      <a href="?days=30" class="{% if days == 30 %}active{% endif %}">Last 30 Days</a>
+      <a href="?days=90" class="{% if days == 90 %}active{% endif %}">Last 90 Days</a>
+      <form method="post" style="display:inline;">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="rebuild_index">
+        <button type="submit" class="ft-btn">Rebuild RAG Index</button>
+      </form>
+    </div>
+  </div>
+
+  <div class="ft-grid">
+    <div class="ft-card">
+      <div class="ft-card-label">Active Conversations</div>
+      <div class="ft-card-val">{{ report.conversations.active_customers }}</div>
+      <div class="ft-card-sub">{{ report.conversations.user_messages }} user msgs &bull; {{ report.conversations.bot_replies }} bot replies</div>
+    </div>
+    <div class="ft-card">
+      <div class="ft-card-label">Lead Qualification Rate</div>
+      <div class="ft-card-val">{{ report.leads.qualification_rate_pct }}%</div>
+      <div class="ft-card-sub">{{ report.leads.qualified_leads }} qualified of {{ report.leads.new_leads }} new leads</div>
+    </div>
+    <div class="ft-card">
+      <div class="ft-card-label">Self-Service Support</div>
+      <div class="ft-card-val">{{ report.support.self_service_rate_pct }}%</div>
+      <div class="ft-card-sub">{{ report.support.self_service_resolved }} / {{ report.support.support_conversations }} resolved without escalation</div>
+    </div>
+    <div class="ft-card">
+      <div class="ft-card-label">Knowledge Base</div>
+      <div class="ft-card-val">{{ report.quality_and_training.active_faqs }} FAQs</div>
+      <div class="ft-card-sub">{{ report.quality_and_training.active_knowledge_docs }} docs &bull; {{ report.quality_and_training.promoted_to_faq }} trained from feedback</div>
+    </div>
+  </div>
+
+  <div class="ft-section">
+    <h2 style="margin-top:0;">Needs Review Queue (1-Click Train Bot)</h2>
+    {% if pending_feedback %}
+    <table class="ft-table">
+      <thead>
+        <tr>
+          <th style="width:14%;">Customer</th>
+          <th style="width:24%;">User Question</th>
+          <th style="width:24%;">Bot Reply</th>
+          <th style="width:38%;">Ideal Answer &amp; Train</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for fb in pending_feedback %}
+        <tr>
+          <td><strong>{{ fb.phone_number }}</strong><br><span style="color:#6b7280;">{{ fb.get_rating_display }}</span></td>
+          <td>{{ fb.user_query }}</td>
+          <td style="color:#4b5563;">{{ fb.bot_reply }}</td>
+          <td>
+            <form method="post">
+              {% csrf_token %}
+              <input type="hidden" name="action" value="train_faq">
+              <input type="hidden" name="feedback_id" value="{{ fb.id }}">
+              <textarea name="corrected_reply" class="ft-textarea" placeholder="Type the ideal factual answer...">{{ fb.corrected_reply }}</textarea>
+              <div style="margin-top:6px;">
+                <button type="submit" class="ft-btn ft-btn-green">Save &amp; Train FAQ</button>
+              </div>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p style="color:#059669; margin:0;">All caught up — no pending feedback items need review.</p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

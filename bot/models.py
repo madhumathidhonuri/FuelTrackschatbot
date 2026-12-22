@@ -70,6 +70,10 @@ class FleetCustomer(models.Model):
     phone_number = models.CharField(max_length=20, unique=True, db_index=True)
     owner_name = models.CharField(max_length=100, blank=True, null=True)
     truck_number = models.CharField(max_length=30, blank=True, null=True)
+    state = models.CharField(max_length=80, blank=True, null=True, db_index=True)
+    vehicle_count = models.PositiveIntegerField(blank=True, null=True)
+    vehicle_type = models.CharField(max_length=80, blank=True, null=True)
+    interested_product = models.CharField(max_length=120, blank=True, null=True, db_index=True)
     # Easily drop un-subscribed or past clients
     is_active = models.BooleanField(default=True)
     referred_by = models.ForeignKey(
@@ -389,3 +393,106 @@ def delete_related_chats(sender, instance, **kwargs):
     when the FleetCustomer is deleted.
     """
     ChatMessage.objects.filter(phone_number=instance.phone_number).delete()
+
+
+class FAQEntry(models.Model):
+    """
+    Curated Q&A knowledge base entries used by the RAG retriever.
+    Admins can add/edit entries directly or promote corrected replies from ChatFeedback.
+    """
+    LANGUAGE_CHOICES = [
+        ('all', 'All Languages'),
+        ('en', 'English'),
+        ('te', 'Telugu'),
+        ('tenglish', 'Tenglish'),
+        ('hi', 'Hindi / Hinglish'),
+    ]
+
+    question = models.TextField(help_text="Customer question or topic this FAQ answers.")
+    answer = models.TextField(help_text="Approved factual answer to inject into AI context.")
+    category = models.CharField(max_length=80, blank=True, default='general', db_index=True)
+    keywords = models.CharField(
+        max_length=300,
+        blank=True,
+        default='',
+        help_text="Optional comma-separated keywords to boost retrieval."
+    )
+    language = models.CharField(max_length=20, choices=LANGUAGE_CHOICES, default='all')
+    is_active = models.BooleanField(default=True, db_index=True)
+    hit_count = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "FAQ Knowledge Entry"
+        verbose_name_plural = "FAQ Knowledge Entries"
+        ordering = ['-updated_at']
+
+    def __str__(self):
+        return f"[{self.category}] {self.question[:60]}"
+
+
+class KnowledgeDocument(models.Model):
+    """
+    Custom SOPs, product sheets, or policy text indexed into the chatbot's RAG store.
+    """
+    title = models.CharField(max_length=200)
+    source_file = models.CharField(max_length=255, blank=True, default='')
+    content = models.TextField()
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Knowledge Document"
+        verbose_name_plural = "Knowledge Documents"
+        ordering = ['-updated_at']
+
+    def __str__(self):
+        return self.title
+
+
+class ChatFeedback(models.Model):
+    """
+    Evaluation & feedback loop: tracks good/bad bot replies and human corrections
+    so they can be promoted into FAQEntry records.
+    """
+    RATING_CHOICES = [
+        ('good', 'Good'),
+        ('bad', 'Bad'),
+        ('needs_fix', 'Needs Fix'),
+    ]
+
+    chat_message = models.ForeignKey(
+        ChatMessage,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='feedback_entries'
+    )
+    phone_number = models.CharField(max_length=20, db_index=True)
+    user_query = models.TextField()
+    bot_reply = models.TextField()
+    rating = models.CharField(max_length=20, choices=RATING_CHOICES, default='needs_fix', db_index=True)
+    corrected_reply = models.TextField(
+        blank=True,
+        default='',
+        help_text="Ideal reply written by a human reviewer. Can be promoted to FAQ."
+    )
+    notes = models.TextField(blank=True, default='')
+    promoted_to_faq = models.BooleanField(default=False, db_index=True)
+    reviewed_by = models.CharField(max_length=100, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Chat Feedback & Evaluation"
+        verbose_name_plural = "Chat Feedback & Evaluations"
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['rating', '-created_at']),
+        ]
+
+    def __str__(self):
+        return f"[{self.rating}] {self.phone_number}: {self.user_query[:50]}"
+
