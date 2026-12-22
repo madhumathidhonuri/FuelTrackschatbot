@@ -432,6 +432,9 @@ def download_media_from_meta(message_obj, message_id=None):
                 f.write(file_bytes)
             rel_url = f"/media/incoming_media/{safe_msg_id}.{ext}"
 
+        if media_id and str(media_id).isalnum():
+            rel_url = f"{rel_url}?mid={media_id}"
+
         print(f"[MEDIA DOWNLOAD SUCCESS] Saved {media_type} to {rel_url}")
         return rel_url
     except Exception as err:

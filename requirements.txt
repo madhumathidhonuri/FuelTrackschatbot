@@ -15,4 +15,5 @@ whitenoise
 gunicorn
 pypdf
 imageio-ffmpeg
-Pillow
+Pillow
+edge-tts

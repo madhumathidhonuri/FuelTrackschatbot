@@ -1175,7 +1175,7 @@ def send_whatsapp_message(to_phone, text_content, buttons=None, document_url=Non
         }
         if document_filename and media_type == "document":
             payload["document"]["filename"] = document_filename
-        if text_content:
+        if text_content and media_type != "audio":
             payload[media_type]["caption"] = text_content
     elif document_url:
         payload = {
@@ -2268,6 +2268,12 @@ def _handle_whatsapp_post_sync(data, domain_url):
                                 role='assistant',
                                 content=bot_reply,
                                 message_id=msg_id)
+                            if message_obj.get("type") == "audio":
+                                try:
+                                    from bot.voice_service import send_voice_note_reply
+                                    send_voice_note_reply(user_phone, bot_reply)
+                                except Exception as voice_err:
+                                    print(f"[WARNING] Voice note reply skipped: {voice_err}")
                             check_and_notify_agent(
                                 customer, user_phone, user_text, bot_reply)
 
@@ -2336,6 +2342,56 @@ def export_customers_excel(request):
         ])
 
     return response
+
+
+def serve_media(request, path):
+    """
+    Safely serve files from MEDIA_ROOT without 500 errors.
+    If an incoming_media file was wiped by ephemeral disk (e.g. Render restart)
+    and ?mid=<meta_media_id> is present, re-fetch it from Meta Graph API.
+    """
+    import mimetypes
+    from pathlib import Path
+    from django.conf import settings as dj_settings
+    from django.http import FileResponse
+
+    clean_rel = os.path.normpath(path).lstrip("\\/")
+    if ".." in Path(clean_rel).parts:
+        return HttpResponse("Invalid path", status=400)
+
+    media_root = os.path.abspath(str(dj_settings.MEDIA_ROOT))
+    full_path = os.path.abspath(os.path.join(media_root, clean_rel))
+    if not full_path.startswith(media_root):
+        return HttpResponse("Forbidden", status=403)
+
+    if not os.path.isfile(full_path):
+        media_id = request.GET.get("mid", "").strip()
+        whatsapp_token = os.getenv("WHATSAPP_TOKEN")
+        if media_id and media_id.isalnum() and whatsapp_token:
+            try:
+                from bot.http_client import get_http_session
+                headers = {"Authorization": f"Bearer {whatsapp_token}"}
+                meta_resp = get_http_session().get(
+                    f"https://graph.facebook.com/v19.0/{media_id}",
+                    headers=headers,
+                    timeout=8,
+                )
+                if meta_resp.status_code == 200:
+                    dl_url = meta_resp.json().get("url")
+                    if dl_url:
+                        bin_resp = get_http_session().get(dl_url, headers=headers, timeout=15)
+                        if bin_resp.status_code == 200:
+                            os.makedirs(os.path.dirname(full_path), exist_ok=True)
+                            with open(full_path, "wb") as f:
+                                f.write(bin_resp.content)
+            except Exception as err:
+                print(f"[MEDIA PROXY ERROR] {err}")
+
+    if not os.path.isfile(full_path):
+        return HttpResponse("Media not found", status=404)
+
+    content_type, _ = mimetypes.guess_type(full_path)
+    return FileResponse(open(full_path, "rb"), content_type=content_type or "application/octet-stream")
 
 
 def serve_catalog(request, filename):

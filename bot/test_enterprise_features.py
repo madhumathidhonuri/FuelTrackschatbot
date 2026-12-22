@@ -641,3 +641,52 @@ class AsyncQueueLiveEvalAndProactiveTests(TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertTrue(resp.json()["promoted_to_faq"])
         self.assertTrue(FAQEntry.objects.filter(question="Do you support 24V excavators?").exists())
+
+
+class VoiceNoteReplyTests(TestCase):
+    def test_select_voice_and_clean_tts_text(self):
+        from bot.voice_service import clean_text_for_tts, select_voice_for_text
+
+        self.assertEqual(select_voice_for_text("జీపిఎస్ ట్రాకర్"), "te-IN-MohanNeural")
+        self.assertEqual(select_voice_for_text("ஜிபிஎஸ் டிராக்கர்"), "ta-IN-ValluvarNeural")
+        self.assertEqual(select_voice_for_text("जीपीएस ट्रैकर"), "hi-IN-MadhurNeural")
+        self.assertEqual(select_voice_for_text("Your truck is parked."), "en-IN-PrabhatNeural")
+
+        cleaned = clean_text_for_tts("*Truck AP09* is moving. Check https://maps.google.com/?q=17,78")
+        self.assertEqual(cleaned, "Truck AP09 is moving. Check")
+
+    @patch("bot.views.send_whatsapp_message", return_value="wamid_audio_out")
+    @patch("bot.utils.upload_media_to_meta", return_value="meta_audio_id_123")
+    @patch("bot.voice_service.synthesize_voice_note")
+    def test_send_voice_note_reply_uploads_and_dispatches_audio(self, mock_synth, mock_upload, mock_send):
+        from bot.voice_service import send_voice_note_reply
+
+        fd, tmp_mp3 = tempfile.mkstemp(suffix=".mp3")
+        os.close(fd)
+        with open(tmp_mp3, "wb") as f:
+            f.write(b"ID3_FAKE_MP3")
+        mock_synth.return_value = tmp_mp3
+
+        res = send_voice_note_reply("919876543210", "*Your truck* is parked.")
+        self.assertEqual(res, "wamid_audio_out")
+        mock_upload.assert_called_once_with(tmp_mp3)
+        mock_send.assert_called_once_with("919876543210", "", media_id="meta_audio_id_123", media_type="audio")
+        self.assertFalse(os.path.exists(tmp_mp3))
+
+    def test_serve_media_missing_returns_404_and_refetches_with_mid(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with override_settings(MEDIA_ROOT=tmpdir):
+                c = Client()
+                # Missing without ?mid returns clean 404 (never 500)
+                r404 = c.get("/media/incoming_media/missing_img.jpg")
+                self.assertEqual(r404.status_code, 404)
+
+                # Missing with ?mid= re-fetches from Meta and caches to disk
+                meta_url_resp = MagicMock(status_code=200)
+                meta_url_resp.json.return_value = {"url": "https://lookaside.fbsbx.com/img"}
+                bin_resp = MagicMock(status_code=200, content=b"\xff\xd8\xff\xe0FAKE_JPEG")
+                with patch("bot.http_client.get_http_session") as mock_sess, patch("bot.views.os.getenv", return_value="tok"):
+                    mock_sess.return_value.get.side_effect = [meta_url_resp, bin_resp]
+                    r200 = c.get("/media/incoming_media/recovered_img.jpg?mid=987654321")
+                    self.assertEqual(r200.status_code, 200)
+                    r200.close()

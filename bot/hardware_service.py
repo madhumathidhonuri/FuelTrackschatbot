@@ -194,12 +194,13 @@ def diagnose_hardware_image(image_path, user_caption=""):
             "and will review it shortly. For immediate assistance, call *+91 73374 33350*."
         )
 
-    full_path = image_path
+    clean_image_path = str(image_path).split("?")[0]
+    full_path = clean_image_path
     if not os.path.isabs(full_path):
-        full_path = os.path.join(settings.BASE_DIR, image_path.lstrip("/\\"))
+        full_path = os.path.join(settings.BASE_DIR, clean_image_path.lstrip("/\\"))
 
     if not os.path.exists(full_path):
-        media_root_path = os.path.join(settings.MEDIA_ROOT, "incoming_media", os.path.basename(image_path))
+        media_root_path = os.path.join(settings.MEDIA_ROOT, "incoming_media", os.path.basename(clean_image_path))
         if os.path.exists(media_root_path):
             full_path = media_root_path
         else:
