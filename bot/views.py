@@ -2215,12 +2215,47 @@ def _handle_whatsapp_post_sync(data, domain_url):
                             if updated:
                                 customer.save()
 
-                        # Auto-capture lead qualification fields (state, vehicle_count, vehicle_type, interested_product)
+                        # Auto-capture lead qualification fields and notify sales on hot leads
                         try:
-                            from bot.lead_service import capture_lead_qualification
+                            from bot.lead_service import capture_lead_qualification, maybe_notify_hot_lead
                             capture_lead_qualification(customer, user_text)
+                            maybe_notify_hot_lead(customer)
                         except Exception as lead_cap_err:
                             print(f"[WARNING] Lead qualification capture skipped: {lead_cap_err}")
+
+                        # Smart auto-pause on explicit frustration/complaints or repeated identical support query
+                        _frustration_kws = ("cheating", "worst service", "useless bot", "complaint", "frustrated")
+                        _is_frustrated = any(fk in clean_text for fk in _frustration_kws)
+                        _recent_user_texts = list(
+                            ChatMessage.objects.filter(phone_number=user_phone, role='user')
+                            .order_by('-id')
+                            .values_list('content', flat=True)[:2]
+                        )
+                        _prev_same_support = (
+                            len(clean_text) > 12
+                            and len(_recent_user_texts) == 2
+                            and (_recent_user_texts[1] or '').strip().lower() == clean_text
+                        )
+                        if _is_frustrated or _prev_same_support:
+                            from django.utils import timezone as dj_tz
+                            customer.is_bot_paused = True
+                            customer.bot_paused_at = dj_tz.now()
+                            customer.save(update_fields=['is_bot_paused', 'bot_paused_at'])
+                            handoff_msg = (
+                                "I understand your concern. I have paused automated replies and escalated this "
+                                "directly to our senior support team (+91 73374 33350 / +91 90006 66914) to call you shortly."
+                            )
+                            msg_id = send_whatsapp_message(user_phone, handoff_msg)
+                            ChatMessage.objects.create(
+                                phone_number=user_phone,
+                                role='assistant',
+                                content=handoff_msg,
+                                message_id=msg_id,
+                            )
+                            notify_agents(
+                                f"🚨 *Auto-Paused Escalation*\nCustomer: {customer.owner_name or 'Customer'} (+{user_phone})\nMessage: {user_text[:200]}"
+                            )
+                            return JsonResponse({"status": "success"})
 
                         # Process message through AI engine
                         bot_reply = get_ai_response(

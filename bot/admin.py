@@ -1113,6 +1113,7 @@ class FleetCustomerAdmin(admin.ModelAdmin):
     list_display = (
         'owner_name',
         'phone_number_link',
+        'lead_stage',
         'truck_number',
         'state',
         'vehicle_count',
@@ -1122,8 +1123,19 @@ class FleetCustomerAdmin(admin.ModelAdmin):
         'is_bot_paused',
         'referred_by',
         'created_at')
-    list_filter = ('is_active', 'is_bot_paused', 'state', 'interested_product', 'referred_by')
+    list_filter = ('lead_stage', 'is_active', 'is_bot_paused', 'state', 'interested_product', 'referred_by')
     search_fields = ('owner_name', 'phone_number', 'truck_number', 'state', 'interested_product')
+    actions = ['mark_leads_quoted', 'mark_leads_won']
+
+    @admin.action(description="Mark selected leads as Quoted")
+    def mark_leads_quoted(self, request, queryset):
+        updated = queryset.update(lead_stage='quoted')
+        self.message_user(request, f"Marked {updated} leads as Quoted.", level=messages.SUCCESS)
+
+    @admin.action(description="Mark selected leads as Won")
+    def mark_leads_won(self, request, queryset):
+        updated = queryset.update(lead_stage='won')
+        self.message_user(request, f"Marked {updated} leads as Won.", level=messages.SUCCESS)
 
     def phone_number_link(self, obj):
         from django.utils.html import format_html
@@ -1297,6 +1309,11 @@ class FleetCustomerAdmin(admin.ModelAdmin):
                 self.admin_site.admin_view(
                     self.api_chat_customer),
                 name='bot_fleetcustomer_chat_customer'),
+            path(
+                'live-chat/api/flag-train/',
+                self.admin_site.admin_view(
+                    self.api_chat_flag_train),
+                name='bot_fleetcustomer_chat_flag_train'),
         ]
         return custom_urls + urls
 
@@ -1860,6 +1877,7 @@ class FleetCustomerAdmin(admin.ModelAdmin):
         templates_cache = {}
         data = [
             {
+                "id": m.id,
                 "role": m.role,
                 "content": resolve_broadcast_content(m.content, customer, templates_cache=templates_cache),
                 "timestamp": m.timestamp.isoformat(),
@@ -1868,6 +1886,54 @@ class FleetCustomerAdmin(admin.ModelAdmin):
             for m in reversed(list(msgs))
         ]
         return JsonResponse({"messages": data})
+
+    def api_chat_flag_train(self, request):
+        if request.method != "POST":
+            return JsonResponse({"success": False, "error": "POST required"}, status=405)
+        try:
+            payload = json.loads(request.body)
+        except Exception:
+            payload = request.POST
+
+        msg_id = payload.get("message_id")
+        corrected = (payload.get("corrected_reply") or "").strip()
+        bot_msg = ChatMessage.objects.filter(pk=msg_id, role='assistant').first()
+        if not bot_msg:
+            return JsonResponse({"success": False, "error": "Assistant message not found"}, status=404)
+
+        prev_user = (
+            ChatMessage.objects.filter(
+                phone_number=bot_msg.phone_number,
+                role='user',
+                id__lt=bot_msg.id,
+            )
+            .order_by('-id')
+            .first()
+        )
+        user_query = prev_user.content if prev_user else "(Direct/Broadcast message)"
+        fb = ChatFeedback.objects.create(
+            chat_message=bot_msg,
+            phone_number=bot_msg.phone_number,
+            user_query=user_query,
+            bot_reply=bot_msg.content,
+            rating='good' if corrected else 'needs_fix',
+            corrected_reply=corrected,
+            promoted_to_faq=bool(corrected),
+            reviewed_by=request.user.username if request.user else '',
+        )
+        if corrected:
+            FAQEntry.objects.create(
+                question=user_query.strip(),
+                answer=corrected,
+                category='feedback_trained',
+                language='all',
+                is_active=True,
+            )
+        return JsonResponse({
+            "success": True,
+            "feedback_id": fb.id,
+            "promoted_to_faq": fb.promoted_to_faq,
+        })
 
     def api_chat_send(self, request, phone_number):
         if request.method == "POST":

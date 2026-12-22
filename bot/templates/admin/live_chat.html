@@ -1465,6 +1465,10 @@
                 </div>
             `;
 
+            let trainBtnHtml = '';
+            if (m.role === 'assistant' && m.id) {
+                trainBtnHtml = `<button type="button" onclick="flagAndTrainMessage(${m.id})" title="Flag or train FAQ from this reply" style="margin-left:8px; border:1px solid #cbd5e1; background:#ffffff; color:#4f46e5; border-radius:4px; padding:1px 6px; font-size:10px; font-weight:600; cursor:pointer;">Train / Fix</button>`;
+            }
             if (audioMatch) {
                 div.innerHTML = `
                     ${replyActionHtml}
@@ -1474,6 +1478,7 @@
                     <div class="message-time" style="display: flex; align-items: center; justify-content: flex-end; margin-top: 4px;">
                         ${formatTime(m.timestamp)}
                         ${statusIcon}
+                        ${trainBtnHtml}
                     </div>
                 `;
             } else {
@@ -1485,6 +1490,7 @@
                     <div class="message-time" style="display: flex; align-items: center; justify-content: flex-end;">
                         ${formatTime(m.timestamp)}
                         ${statusIcon}
+                        ${trainBtnHtml}
                     </div>
                 `;
             }
@@ -1625,6 +1631,30 @@
             fromInput.value = formatLocalDateTime(start);
             toInput.value = formatLocalDateTime(now);
         }
+    }
+
+    function flagAndTrainMessage(msgId) {
+        const corrected = window.prompt("Enter the ideal factual answer to train the bot immediately (or leave blank to flag for later review):", "");
+        if (corrected === null) return;
+        const csrfMatch = document.cookie.match(/csrftoken=([^;]+)/);
+        const csrfToken = csrfMatch ? csrfMatch[1] : '';
+        fetch('/admin/bot/fleetcustomer/live-chat/api/flag-train/', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRFToken': csrfToken
+            },
+            body: JSON.stringify({ message_id: msgId, corrected_reply: corrected })
+        })
+        .then(r => r.json())
+        .then(d => {
+            if (d.success) {
+                alert(d.promoted_to_faq ? 'Saved & trained into FAQ knowledge base!' : 'Flagged in Needs Review queue.');
+            } else {
+                alert('Could not save feedback: ' + (d.error || 'Unknown error'));
+            }
+        })
+        .catch(() => alert('Network error saving feedback.'));
     }
 
     // Initial load

@@ -3,6 +3,7 @@ from django.db.models import Q, Sum
 from django.utils import timezone
 
 from bot.models import (
+    AdCampaign,
     AgentNotificationLog,
     BroadcastTask,
     ChatFeedback,
@@ -90,6 +91,24 @@ def compute_kpi_report(days=7):
         failed=Sum("failed_count"),
     )
 
+    campaigns = []
+    for camp in AdCampaign.objects.all().order_by("campaign_name"):
+        camp_leads = new_leads_qs.filter(referred_by=camp)
+        c_total = camp_leads.count()
+        if c_total == 0:
+            continue
+        c_qual = camp_leads.filter(
+            Q(state__isnull=False) & ~Q(state="")
+            | Q(vehicle_count__isnull=False)
+            | Q(interested_product__isnull=False) & ~Q(interested_product="")
+        ).count()
+        campaigns.append({
+            "campaign_name": camp.campaign_name,
+            "leads": c_total,
+            "qualified": c_qual,
+            "qualification_rate_pct": round((c_qual / c_total) * 100.0, 1),
+        })
+
     return {
         "window_days": days,
         "generated_at": timezone.now().isoformat(),
@@ -123,4 +142,5 @@ def compute_kpi_report(days=7):
             "delivered": broadcast_agg.get("delivered") or 0,
             "failed": broadcast_agg.get("failed") or 0,
         },
+        "campaigns": campaigns,
     }

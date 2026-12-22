@@ -62,6 +62,34 @@
   </div>
 
   <div class="ft-section">
+    <h2 style="margin-top:0;">Ad Campaign ROI</h2>
+    {% if report.campaigns %}
+    <table class="ft-table">
+      <thead>
+        <tr>
+          <th>Campaign</th>
+          <th>Total Leads</th>
+          <th>Qualified Leads</th>
+          <th>Qualification Rate</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for c in report.campaigns %}
+        <tr>
+          <td><strong>{{ c.campaign_name }}</strong></td>
+          <td>{{ c.leads }}</td>
+          <td>{{ c.qualified }}</td>
+          <td>{{ c.qualification_rate_pct }}%</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p style="color:#6b7280; margin:0;">No ad-referred leads in this time window yet.</p>
+    {% endif %}
+  </div>
+
+  <div class="ft-section">
     <h2 style="margin-top:0;">Needs Review Queue (1-Click Train Bot)</h2>
     {% if pending_feedback %}
     <table class="ft-table">

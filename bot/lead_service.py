@@ -145,8 +145,47 @@ def capture_lead_qualification(customer, text):
             updated[key] = val
 
     if updated:
+        if getattr(customer, "lead_stage", "new") == "new" and any(
+            k in updated for k in ("state", "vehicle_count", "interested_product")
+        ):
+            customer.lead_stage = "qualified"
+            updated["lead_stage"] = "qualified"
         customer.save(update_fields=list(updated.keys()))
     return updated
+
+
+def maybe_notify_hot_lead(customer):
+    """
+    Send a single WhatsApp alert to the sales team when a customer becomes a
+    qualified hot lead (e.g. fleet size + state/product captured).
+    """
+    if not customer or getattr(customer, "hot_lead_notified", False):
+        return False
+
+    has_size_and_context = bool(customer.vehicle_count) and bool(
+        customer.state or customer.interested_product
+    )
+    has_state_and_product = bool(customer.state and customer.interested_product)
+    if not (has_size_and_context or has_state_and_product):
+        return False
+
+    customer.hot_lead_notified = True
+    customer.save(update_fields=["hot_lead_notified"])
+
+    try:
+        from bot.views import notify_agents
+        name = customer.owner_name or "New Fleet Lead"
+        fleet_info = f"{customer.vehicle_count} {customer.vehicle_type or 'vehicles'}" if customer.vehicle_count else (customer.vehicle_type or "Not specified")
+        alert = (
+            f"🔥 *Qualified Hot Lead!*\n"
+            f"Customer: {name} (+{customer.phone_number})\n"
+            f"State: {customer.state or 'N/A'} | Fleet: {fleet_info}\n"
+            f"Product: {customer.interested_product or 'GPS / Fleet Tracking'}"
+        )
+        notify_agents(alert)
+    except Exception:
+        pass
+    return True
 
 
 def format_customer_lead_context(customer):

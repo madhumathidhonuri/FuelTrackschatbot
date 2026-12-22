@@ -545,3 +545,99 @@ class AsyncQueueLiveEvalAndProactiveTests(TestCase):
         get_ai_response("919876500003", "Price?")
         sys_prompt = mock_ai.chat.completions.create.call_args[1]["messages"][0]["content"]
         self.assertIn("Tanglish", sys_prompt)
+
+    @patch("bot.views.notify_agents")
+    def test_hot_lead_stage_promotion_and_single_alert(self, mock_notify):
+        from bot.lead_service import maybe_notify_hot_lead
+
+        cust = FleetCustomer.objects.create(phone_number="919777700001", owner_name="Suresh")
+        capture_lead_qualification(cust, "Need AIS 140 GPS for 10 tippers in Telangana")
+        cust.refresh_from_db()
+        self.assertEqual(cust.lead_stage, "qualified")
+
+        self.assertTrue(maybe_notify_hot_lead(cust))
+        self.assertEqual(mock_notify.call_count, 1)
+        # Second call must not duplicate alert
+        self.assertFalse(maybe_notify_hot_lead(cust))
+        self.assertEqual(mock_notify.call_count, 1)
+
+    def test_campaign_roi_breakdown_in_kpi_report(self):
+        from bot.models import AdCampaign
+        camp = AdCampaign.objects.create(campaign_name="Mining AIS 140 Ad", is_active=True)
+        FleetCustomer.objects.create(
+            phone_number="919777700002",
+            referred_by=camp,
+            state="Telangana",
+            vehicle_count=4,
+        )
+        FleetCustomer.objects.create(
+            phone_number="919777700003",
+            referred_by=camp,
+        )
+        report = compute_kpi_report(days=7)
+        self.assertEqual(len(report["campaigns"]), 1)
+        self.assertEqual(report["campaigns"][0]["leads"], 2)
+        self.assertEqual(report["campaigns"][0]["qualified"], 1)
+        self.assertEqual(report["campaigns"][0]["qualification_rate_pct"], 50.0)
+
+    @patch("bot.views.notify_agents")
+    @patch("bot.views.send_whatsapp_message", return_value="wamid_autopause")
+    @patch("bot.views.os.getenv")
+    def test_frustration_auto_pauses_bot_and_notifies_agents(self, mock_getenv, mock_send, mock_notify):
+        mock_getenv.side_effect = lambda key, default=None: {
+            "WHATSAPP_APP_SECRET": None,
+        }.get(key, default)
+
+        payload = {
+            "object": "whatsapp_business_account",
+            "entry": [{
+                "changes": [{
+                    "value": {
+                        "messages": [{
+                            "from": "919777700004",
+                            "id": "wamid_frustrated_1",
+                            "type": "text",
+                            "text": {"body": "This is the worst service, nobody is helping"},
+                        }]
+                    }
+                }]
+            }],
+        }
+        resp = self.client.post(
+            reverse("whatsapp_webhook"),
+            data=json.dumps(payload),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        cust = FleetCustomer.objects.get(phone_number="919777700004")
+        self.assertTrue(cust.is_bot_paused)
+        self.assertTrue(mock_notify.called)
+
+    def test_live_chat_flag_and_train_api(self):
+        from django.contrib.auth import get_user_model
+        User = get_user_model()
+        admin_u = User.objects.create_superuser("lc_admin", "lc@example.com", "lc_pass_123")
+        client = Client()
+        client.force_login(admin_u)
+
+        ChatMessage.objects.create(
+            phone_number="919777700005",
+            role="user",
+            content="Do you support 24V excavators?",
+        )
+        bot_msg = ChatMessage.objects.create(
+            phone_number="919777700005",
+            role="assistant",
+            content="Old reply",
+        )
+        resp = client.post(
+            "/admin/bot/fleetcustomer/live-chat/api/flag-train/",
+            data=json.dumps({
+                "message_id": bot_msg.id,
+                "corrected_reply": "Yes, FuelTracks trackers support 24V excavators and JCBs.",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.json()["promoted_to_faq"])
+        self.assertTrue(FAQEntry.objects.filter(question="Do you support 24V excavators?").exists())

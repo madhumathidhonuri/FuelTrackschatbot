@@ -67,6 +67,14 @@ class AdCampaign(models.Model):
 
 
 class FleetCustomer(models.Model):
+    LEAD_STAGE_CHOICES = [
+        ('new', 'New'),
+        ('qualified', 'Qualified'),
+        ('quoted', 'Quoted'),
+        ('won', 'Won'),
+        ('lost', 'Lost'),
+    ]
+
     phone_number = models.CharField(max_length=20, unique=True, db_index=True)
     owner_name = models.CharField(max_length=100, blank=True, null=True)
     truck_number = models.CharField(max_length=30, blank=True, null=True)
@@ -74,6 +82,13 @@ class FleetCustomer(models.Model):
     vehicle_count = models.PositiveIntegerField(blank=True, null=True)
     vehicle_type = models.CharField(max_length=80, blank=True, null=True)
     interested_product = models.CharField(max_length=120, blank=True, null=True, db_index=True)
+    lead_stage = models.CharField(
+        max_length=20,
+        choices=LEAD_STAGE_CHOICES,
+        default='new',
+        db_index=True,
+    )
+    hot_lead_notified = models.BooleanField(default=False)
     # Easily drop un-subscribed or past clients
     is_active = models.BooleanField(default=True)
     referred_by = models.ForeignKey(
