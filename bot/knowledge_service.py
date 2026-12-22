@@ -27,9 +27,11 @@ _STOPWORDS = frozenset({
     "share", "tell", "thank", "thanks", "that", "the", "their", "them",
     "this", "to", "us", "want", "we", "what", "when", "where", "which",
     "who", "why", "will", "with", "you", "your",
-    # Common Tenglish / Hinglish filler words
+    # Common Tenglish / Tanglish / Hinglish filler words
     "cheppandi", "chepu", "enti", "anti", "ela", "gurinchi", "kavali",
     "pampandi", "undhi", "unayi", "vundhi", "vunnayi", "naku", "mana",
+    "sollunga", "sollu", "venum", "evvalavu", "irukku", "iruku", "illa",
+    "anuppunga", "eppo", "eppadi", "enna", "unga", "namma", "nandri",
     "batao", "kya", "kaise", "hai", "mera", "meri", "bhejo", "karo",
 })
 

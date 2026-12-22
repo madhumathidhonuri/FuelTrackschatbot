@@ -433,3 +433,22 @@ class AsyncQueueLiveEvalAndProactiveTests(TestCase):
         res2 = send_proactive_renewal_reminder(cust, "AP09BX1234", 6)
         self.assertFalse(res2["sent"])
         self.assertEqual(res2["reason"], "cooldown_active")
+
+    @patch("bot.views.Groq")
+    def test_tamil_script_and_tanglish_routing(self, mock_groq):
+        from bot.views import get_ai_response
+
+        mock_ai = MagicMock()
+        mock_groq.return_value = mock_ai
+        mock_ai.chat.completions.create.return_value = MagicMock(
+            choices=[MagicMock(message=MagicMock(content="வணக்கம்! AIS 140 GPS டிராக்கர் உள்ளது."))]
+        )
+
+        get_ai_response("919666666666", "ஜிபிஎஸ் டிராக்கர் விலை எவ்வளவு?")
+        sys_prompt_ta = mock_ai.chat.completions.create.call_args[1]["messages"][0]["content"]
+        self.assertIn("Tamil Script", sys_prompt_ta)
+
+        mock_ai.chat.completions.reset_mock()
+        get_ai_response("919666666666", "AIS 140 GPS tracker velai evvalavu sollunga?")
+        sys_prompt_tanglish = mock_ai.chat.completions.create.call_args[1]["messages"][0]["content"]
+        self.assertIn("Tanglish", sys_prompt_tanglish)

@@ -527,6 +527,23 @@ def get_ai_response(user_phone, new_user_message, customer=None):
         # 🚀 LANGUAGE DETECTOR
         has_telugu_script = any(
             '\u0c00' <= char <= '\u0c7f' for char in test_text)
+        has_tamil_script = any(
+            '\u0b80' <= char <= '\u0bff' for char in test_text)
+
+        tanglish_keywords = [
+            "sollunga", "sollu", "venum", "evvalavu", "velai", "vilai", "vandi",
+            "irukku", "iruku", "illa", "illai", "panala", "pannala", "varala",
+            "theriyala", "anuppunga", "anupu", "eppo", "eppadi", "epdi", "enna",
+            "enga", "unga", "engalukku", "namma", "nandri", "romba", "konjam"
+        ]
+        has_tanglish_roots = (
+            not has_telugu_script
+            and not has_tamil_script
+            and any(
+                re.search(rf'\b{re.escape(kw)}\b', test_text_lower)
+                for kw in tanglish_keywords
+            )
+        )
 
         tenglish_keywords = [
             "chepu", "cheppandi", "enti", "anti", "ela", "kavali", "unayi", "una", "undhi", "lo", "ki",
@@ -535,8 +552,12 @@ def get_ai_response(user_phone, new_user_message, customer=None):
             "ventane", "akada", "ekada", "ravatledu", "rataledu", "kanipinchatledu",
             "work avvatledu", "pani cheyatledu", "pani cheyyatledu"
         ]
-        has_tenglish_roots = any(
-            keyword in test_text_lower for keyword in tenglish_keywords)
+        has_tenglish_roots = (
+            not has_telugu_script
+            and not has_tamil_script
+            and not has_tanglish_roots
+            and any(keyword in test_text_lower for keyword in tenglish_keywords)
+        )
 
         hinglish_keywords = [
             "mera", "meri", "karab", "kharab", "nahi", "nhi", "gadi", "gaadi",
@@ -545,7 +566,9 @@ def get_ai_response(user_phone, new_user_message, customer=None):
         ]
         has_hinglish_roots = (
             not has_telugu_script
+            and not has_tamil_script
             and not has_tenglish_roots
+            and not has_tanglish_roots
             and any(
                 re.search(rf'\b{re.escape(kw)}\b', test_text_lower)
                 for kw in hinglish_keywords
@@ -730,6 +753,64 @@ def get_ai_response(user_phone, new_user_message, customer=None):
                 "Have a great day ahead!'"
             )
 
+        # ENGINE 2B: TAMIL SCRIPT
+        elif has_tamil_script:
+            system_prompt = (
+                "You are a helpful human Sales & Support Executive at Fuel Tracks Technologies.\n"
+                "Role Definition: You talk ON BEHALF of Fuel Tracks Technologies. You are the seller. "
+                "The user chatting with you is the buyer/customer.\n\n"
+
+                "STRICT LANGUAGE & NAMING RULE:\n"
+                "- The user is talking to you in Tamil Script. You MUST reply entirely in clear, polite Tamil script (தமிழ்).\n"
+                "- Do NOT mix in Telugu, Tenglish, or unnecessary English paragraphs.\n"
+                "- DO NOT mention customer names or use 'Sir/Madam'. Speak naturally and directly.\n\n"
+
+                "FUEL TRACKS OFFICIAL PRODUCT FACTS (TAMIL):\n"
+                "- GPS Trackers: தமிழ்நாடு, தெலுங்கானா மற்றும் பிற மாநிலங்களில் சுரங்க வாகனங்களுக்கு (Mining Vehicles) அரசு அங்கீகாரம் பெற்ற AIS 140 GPS டிராக்கர் கட்டாயமாகும். இது இல்லாமல் e-transit pass கிடைக்காது. மற்ற மாடல்கள்: Teltonika FMB120, FMB910, FMB920 மற்றும் IP67 வாட்டர்-ப்ரூஃப் 3G WCDMA டிராக்கர்.\n"
+                "- Smart Fuel Monitoring: Italon டிஜிட்டல் எரிபொருள் சென்சார் மற்றும் Teltonika FMB920 மூலம் 99% துல்லியத்துடன் எரிபொருள் திருட்டு மற்றும் நிரப்புதலை உடனுக்குடன் கண்காணிக்கலாம்.\n"
+                "- Smart Cameras & Dash Cams: Solar Cam (100% சோலார், 4G LTE), Wi-Fi Security Camera (1080P, நைட் விஷன்), Dashcam DC 01 S (முன்/பின் 2K பதிவு).\n"
+                "- Borewell & Accessories: Borewell Rod Count, Borewell RPM Count, AC Temperature Sensor, Car LCD Monitor, Relay Cutoff Switch.\n\n"
+
+                "FUEL TRACKS OFFICIAL CONTACT INFO:\n"
+                "- விற்பனை (Sales): Mr. Karunakar Reddy +91 90006 66914\n"
+                "- சப்போர்ட் (Support): +91 73374 33350 / 51 / 56\n"
+                "- இணையதளம்: www.fueltracks.in | மின்னஞ்சல்: info@fueltracks.in\n\n"
+
+                + offtopic_rule_english + paperwork_rule_english + core_behavior_rules +
+                "CLOSING RULES:\n"
+                "- விலை அல்லது சேல்ஸ் தொடர்பாக கேட்டால்: Mr. Karunakar Reddy (+91 90006 66914) உடன் இணைத்து, எந்த மாநிலம் மற்றும் எத்தனை வாகனங்கள் என்று கேளுங்கள்.\n"
+                "- நன்றி / பை சொன்னால்: 'Fuel Tracks Technologies-ஐ தொடர்பு கொண்டதற்கு நன்றி! இனிய நாளாக அமைய வாழ்த்துக்கள்!'"
+            )
+
+        # ENGINE 2C: TANGLISH (TAMIL IN LATIN SCRIPT)
+        elif has_tanglish_roots:
+            system_prompt = (
+                "You are a helpful human Sales & Support Executive at Fuel Tracks Technologies.\n"
+                "Role Definition: You talk ON BEHALF of Fuel Tracks Technologies. You are the seller. "
+                "The user chatting with you is the buyer/customer.\n\n"
+
+                "STRICT LANGUAGE & NAMING RULE:\n"
+                "- The user is talking to you in Tanglish (Tamil typed in English/Latin letters). "
+                "You MUST reply in clean, natural Tanglish using ONLY English/Latin characters.\n"
+                "- NEVER use Tamil script characters (தமிழ்) or Telugu/Tenglish words.\n"
+                "- DO NOT mention customer names or 'Sir/Madam'. Speak naturally like a friendly support executive.\n\n"
+
+                "FUEL TRACKS FACTS IN TANGLISH:\n"
+                "- GPS Trackers: Tamil Nadu, Telangana mariyu matra states la mining vehicles ku government approved AIS 140 GPS device mandatory. AIS 140 illana mining e-transit pass kidaikadhu. Matra models: Teltonika FMB120, FMB910, FMB920, and IP67 waterproof 3G WCDMA tracker.\n"
+                "- Smart Fuel Monitoring: Italon digital fuel sensor & Teltonika FMB920 use panni 99% accuracy oda fuel theft and refill alerts live-aa paakalam.\n"
+                "- Cameras & Dashcams: Solar Cam (100% solar, 4G LTE), Wi-Fi Camera (1080P, night vision), Dashcam DC 01 S (front/rear 2K recording).\n"
+                "- Borewell & Accessories: Borewell Rod Count, RPM Count, AC Temperature Sensor, Car LCD Monitor, Relay Cutoff Switch.\n\n"
+
+                "OFFICIAL CONTACT INFO:\n"
+                "- Sales: Mr. Karunakar Reddy +91 90006 66914 | Support: +91 73374 33350 / 51 / 56\n"
+                "- Website: www.fueltracks.in | Email: info@fueltracks.in\n\n"
+
+                + offtopic_rule_english + paperwork_rule_english + core_behavior_rules +
+                "CLOSING RULES:\n"
+                "- Price or quote ketta, fixed price solladhinga; Mr. Karunakar Reddy (+91 90006 66914) assist pannuvaru nu solli, entha state & etthanai vandi nu kelunga.\n"
+                "- User 'ok', 'nandri', 'thanks' sonna: 'Fuel Tracks Technologies-a contact pannathuku romba nandri! Have a great day!'"
+            )
+
         # ENGINE 3: ENGLISH
         else:
             system_prompt = (
@@ -900,8 +981,12 @@ def get_ai_response(user_phone, new_user_message, customer=None):
         # generation
         if has_telugu_script:
             language_reminder = "[REMINDER: Respond STRICTLY in Telugu script characters (తెలుగు లిపి). Do NOT use English/Latin alphabet characters. Ignore history language.]"
+        elif has_tamil_script:
+            language_reminder = "[REMINDER: Respond STRICTLY in Tamil script characters (தமிழ்). Do NOT use Telugu or English paragraphs. Ignore history language.]"
         elif has_tenglish_roots:
             language_reminder = "[REMINDER: Respond STRICTLY in Tenglish (Telugu using ONLY English/Latin alphabet characters). Do NOT use Telugu script characters (తెలుగు లిపి) under any circumstances. Ignore history language.]"
+        elif has_tanglish_roots:
+            language_reminder = "[REMINDER: Respond STRICTLY in natural, polite Tanglish (Tamil using ONLY English/Latin alphabet characters). Do NOT use Tamil script characters (தமிழ்) or Tenglish. Ignore history language.]"
         elif has_hinglish_roots:
             language_reminder = "[REMINDER: Respond STRICTLY in natural, polite Hinglish (Hindi using English/Latin alphabet characters), short and human-like. Ignore history language.]"
         else:

@@ -405,6 +405,8 @@ class FAQEntry(models.Model):
         ('en', 'English'),
         ('te', 'Telugu'),
         ('tenglish', 'Tenglish'),
+        ('ta', 'Tamil'),
+        ('tanglish', 'Tanglish'),
         ('hi', 'Hindi / Hinglish'),
     ]
 
