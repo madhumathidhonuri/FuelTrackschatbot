@@ -494,3 +494,54 @@ class AsyncQueueLiveEvalAndProactiveTests(TestCase):
         self.assertTrue(mock_send.called)
         sent_text = mock_send.call_args[0][1]
         self.assertIn("murugan_tn", sent_text)
+
+    @patch("bot.views.send_whatsapp_message", return_value="wamid_live_track")
+    @patch("bot.hardware_service.get_vehicle_live_status", return_value="🚛 *Vehicle: TN01AB1234*\n• *Current Status:* 🟢 *Moving* (40 km/h)")
+    @patch("bot.views.os.getenv")
+    def test_live_tracking_button_fetches_vehicle_status_without_plate(self, mock_getenv, mock_status, mock_send):
+        mock_getenv.side_effect = lambda key, default=None: {
+            "WHATSAPP_APP_SECRET": None,
+        }.get(key, default)
+
+        payload = {
+            "object": "whatsapp_business_account",
+            "entry": [{
+                "changes": [{
+                    "value": {
+                        "messages": [{
+                            "from": "919876500002",
+                            "id": "wamid_live_track_1",
+                            "type": "text",
+                            "text": {"body": "Live tracking"},
+                        }]
+                    }
+                }]
+            }],
+        }
+        resp = self.client.post(
+            reverse("whatsapp_webhook"),
+            data=json.dumps(payload),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        mock_status.assert_called_once_with("919876500002", vehicle_query=None)
+        self.assertIn("TN01AB1234", mock_send.call_args[0][1])
+
+    @patch("bot.views.Groq")
+    def test_short_followup_inherits_tanglish_language(self, mock_groq):
+        from bot.views import get_ai_response
+
+        ChatMessage.objects.create(
+            phone_number="919876500003",
+            role="user",
+            content="AIS 140 tracker eppadi work aagum sollunga",
+        )
+        mock_ai = MagicMock()
+        mock_groq.return_value = mock_ai
+        mock_ai.chat.completions.create.return_value = MagicMock(
+            choices=[MagicMock(message=MagicMock(content="AIS 140 GPS details."))]
+        )
+
+        get_ai_response("919876500003", "Price?")
+        sys_prompt = mock_ai.chat.completions.create.call_args[1]["messages"][0]["content"]
+        self.assertIn("Tanglish", sys_prompt)

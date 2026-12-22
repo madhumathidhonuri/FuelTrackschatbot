@@ -575,6 +575,36 @@ def get_ai_response(user_phone, new_user_message, customer=None):
             )
         )
 
+        # Sticky language fallback for short 1-3 word neutral follow-ups (e.g. "Live tracking", "Price?")
+        if (
+            not has_telugu_script
+            and not has_tamil_script
+            and not has_tanglish_roots
+            and not has_tenglish_roots
+            and not has_hinglish_roots
+            and len(test_text.split()) <= 3
+        ):
+            prev_user_msgs = list(
+                ChatMessage.objects.filter(phone_number=user_phone, role='user')
+                .exclude(content=new_user_message)
+                .order_by('-id')[:2]
+            )
+            for prev_msg in prev_user_msgs:
+                prev_txt = (prev_msg.content or "").strip()
+                prev_lower = prev_txt.lower()
+                if any('\u0b80' <= ch <= '\u0bff' for ch in prev_txt):
+                    has_tamil_script = True
+                    break
+                if any(re.search(rf'\b{re.escape(kw)}\b', prev_lower) for kw in tanglish_keywords):
+                    has_tanglish_roots = True
+                    break
+                if any('\u0c00' <= ch <= '\u0c7f' for ch in prev_txt):
+                    has_telugu_script = True
+                    break
+                if any(kw in prev_lower for kw in tenglish_keywords):
+                    has_tenglish_roots = True
+                    break
+
         # 🚫 SHARED OFF-TOPIC GUARD (injected into every engine below)
         offtopic_rule_english = (
             "STRICT SCOPE — HIGHEST PRIORITY RULE:\n"
@@ -1705,18 +1735,21 @@ def _handle_whatsapp_post_sync(data, domain_url):
                     # --- On-Demand Vehicle Location & Tracking Interceptor ---
                     is_tracking_kw = (
                         clean_text.startswith("track") or
+                        "live tracking" in clean_text or
                         "where is" in clean_text or
                         "vehicle location" in clean_text or
                         "location of" in clean_text or
                         "gadi kahan" in clean_text or
                         "gaadi ekkada" in clean_text or
+                        "vandi enga" in clean_text or
+                        "vandi status" in clean_text or
                         "truck status" in clean_text
                     )
                     import re
                     plate_match = re.search(r'\b[A-Z]{2}\s?[0-9]{1,2}\s?[A-Z]{0,3}\s?[0-9]{4}\b', user_text.upper())
                     if is_tracking_kw or plate_match:
                         from bot.hardware_service import get_vehicle_live_status
-                        plate_candidate = plate_match.group(0) if plate_match else clean_text
+                        plate_candidate = plate_match.group(0) if plate_match else None
                         live_status = get_vehicle_live_status(user_phone, vehicle_query=plate_candidate)
                         if live_status:
                             resp_msg_id = send_whatsapp_message(user_phone, live_status)
