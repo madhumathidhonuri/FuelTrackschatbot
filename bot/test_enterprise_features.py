@@ -452,3 +452,45 @@ class AsyncQueueLiveEvalAndProactiveTests(TestCase):
         get_ai_response("919666666666", "AIS 140 GPS tracker velai evvalavu sollunga?")
         sys_prompt_tanglish = mock_ai.chat.completions.create.call_args[1]["messages"][0]["content"]
         self.assertIn("Tanglish", sys_prompt_tanglish)
+        self.assertIn("NEVER mention 'OTP'", sys_prompt_tanglish)
+
+    @patch("bot.views.send_whatsapp_message", return_value="wamid_cred_ta")
+    @patch("requests.get")
+    @patch("bot.views.os.getenv")
+    def test_tanglish_forgot_credentials_triggers_lookup(self, mock_getenv, mock_get, mock_send):
+        mock_getenv.side_effect = lambda key, default=None: {
+            "WHATSAPP_APP_SECRET": None,
+            "FUELTRACKS_API_URL": "https://api.fueltracks.in",
+        }.get(key, default)
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            "success": True,
+            "accounts": [{"name": "Murugan", "username": "murugan_tn", "password": "223344"}],
+        }
+        mock_get.return_value = mock_resp
+
+        payload = {
+            "object": "whatsapp_business_account",
+            "entry": [{
+                "changes": [{
+                    "value": {
+                        "messages": [{
+                            "from": "919876500001",
+                            "id": "wamid_tanglish_cred_1",
+                            "type": "text",
+                            "text": {"body": "Enoda user ID mariyu password marandhuten, konjam anuppunga."},
+                        }]
+                    }
+                }]
+            }],
+        }
+        resp = self.client.post(
+            reverse("whatsapp_webhook"),
+            data=json.dumps(payload),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(mock_send.called)
+        sent_text = mock_send.call_args[0][1]
+        self.assertIn("murugan_tn", sent_text)

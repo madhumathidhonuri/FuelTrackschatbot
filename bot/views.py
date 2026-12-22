@@ -671,7 +671,10 @@ def get_ai_response(user_phone, new_user_message, customer=None):
             "   - Fleet owners and drivers do NOT read long messages. Keep EVERY reply short, direct, and under 3-4 short lines (max ~45 words total). Use at most 2-3 very short bullet points when giving steps. No long introductions or filler.\n"
             "12. SOUND LIKE A REAL HUMAN, NEVER LIKE AN AI (CRITICAL)\n"
             "   - You are a real FuelTracks support & sales team member chatting on WhatsApp. NEVER say 'I am an AI', 'AI assistant', 'I have noted the details', 'Nenu ardham chesukunnanu', 'As per my analysis', or 'Let me know if you need any further assistance!'.\n"
-            "   - Write naturally in plain, friendly conversational sentences like a human executive texting a customer — avoid numbered lists, robotic templates, or heavy emojis.\n\n"
+            "   - Write naturally in plain, friendly conversational sentences like a human executive texting a customer — avoid numbered lists, robotic templates, or heavy emojis.\n"
+            "13. FUELTRACKS APP LOGIN RULE (CRITICAL)\n"
+            "   - FuelTracks login uses Username/User ID + Password (NEVER mobile OTP). NEVER mention 'OTP' or tell customers to 'uninstall the app'.\n"
+            "   - If a customer asks for their user ID/password or says login is not working, ALWAYS call `get_customer_credentials` first; if still stuck, tell them to use 'Forgot Password' (registered email) or call +91 73374 33350.\n\n"
         )
 
         # ENGINE 1: NATIVE TELUGU SCRIPT
@@ -1621,7 +1624,14 @@ def _handle_whatsapp_post_sync(data, domain_url):
                     clean_text = user_text.strip().lower()
 
                     # --- FuelTracks Credentials Quick Reply Interceptor ---
-                    if "get my account details" in clean_text or "account details" in clean_text or "credentials" in clean_text:
+                    _cred_triggers = (
+                        "get my account details", "account details", "credentials",
+                        "user id", "userid", "username", "password marandh",
+                        "password marchi", "forgot password", "send password",
+                        "login details", "app login", "login aagala", "login avvatledu",
+                        "யூசர் நேம்", "பாஸ்வேர்ட்", "லாகின்",
+                    )
+                    if any(t in clean_text for t in _cred_triggers):
                         fueltracks_api = os.getenv("FUELTRACKS_API_URL", "https://api.fueltracks.in")
                         bot_secret = os.getenv("WHATSAPP_APP_SECRET", "")
                         try:
