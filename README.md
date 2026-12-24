@@ -1,6 +1,21 @@
 # FuelTracks WhatsApp AI Bot
 
-A Django-based WhatsApp AI assistant integrated with Groq Cloud and the Meta Graph API. This bot automates customer queries, delivers product catalogs dynamically, and supports marketing broadcast campaigns.
+A Django-based WhatsApp AI assistant integrated with Groq Cloud and the Meta Graph API. This bot automates customer queries, recommends GPS trackers & fuel sensors by vehicle type, sends product images and PDF catalogs dynamically, troubleshoots issues, raises support tickets in FuelTracks Admin, and supports marketing broadcast campaigns.
+
+---
+
+## ✨ Key Capabilities
+
+* **Multilingual Conversations**: Automatically detects and replies in **English**, **Telugu**, **Tenglish**, **Tamil**, **Tanglish**, and **Hindi/Hinglish** with sticky language inheritance for short follow-ups (e.g. `"Okay"`, `"Price?"`).
+* **BM25 RAG Knowledge Base (`bot/knowledge_service.py`)**: Indexes product specs, vehicle-to-device recommendations, FuelTracks Web/Mobile App features, license tiers, and troubleshooting FAQs (`python manage.py index_knowledge --seed --seed-specs`).
+* **Automatic Device Images & PDF Catalogs**:
+  * Sends clean product photos from `media/devices/` via `/api/device-image/<filename>` when customers ask about specific hardware (Volty, V5 4G/2G, EC33 4G/2G, OBD, Relay 12V 40A, Teltonika FMB910/FMB920/FMC920/FMC125, and Capacitive Fuel Sensors).
+  * Sends PDF brochures from `media/` via `/api/catalog/<filename>` when customers request catalogs/PDFs.
+* **FuelTracks Backend & Admin Integration (`bot/tools_service.py`)**:
+  * `get_vehicle_live_status`: Fetches live speed, ignition, battery, fuel, and GPS coordinates.
+  * `get_customer_credentials`: Retrieves customer portal login details (Username/User ID + Password).
+  * `create_support_ticket`: Raises software/app/backend tickets directly in **FuelTracks Admin** (`POST /api/tickets/bot-create`) and returns the ticket number to the customer.
+* **Hardware Vision Diagnostics (`bot/hardware_service.py`)**: Analyzes customer-sent photos and videos of trackers, LEDs, and dashboard screenshots.
 
 ---
 
@@ -42,24 +57,31 @@ WHATSAPP_APP_SECRET=your_meta_app_secret_here
 # Groq Cloud AI API Key
 GROQ_API_KEY=your_groq_api_key_here
 
+# FuelTracks Backend API (shared WHATSAPP_APP_SECRET for x-bot-secret auth)
+FUELTRACKS_API_URL=https://api.fueltracks.in
+
 # Django Configurations
 DJANGO_DEBUG=True
 DJANGO_SECRET_KEY=your_django_secret_key_here
 ALLOWED_HOSTS=localhost,127.0.0.1
 ```
 
-### 4. Running Migrations & Local Server
-Prepare the local SQLite database and start the development server:
+### 4. Running Migrations, Knowledge Indexing & Local Server
+Prepare the local SQLite database, index the RAG knowledge base, and start the development server:
 ```bash
 python manage.py migrate
+python manage.py index_knowledge --seed --seed-specs
 python manage.py runserver
 ```
 Once started, you can access the admin panel at `http://127.0.0.1:8000/admin/`.
 
-### 5. Running Tests
-To verify all unit tests run and pass correctly:
+### 5. Running Tests & RAG Evaluation
+To verify all unit tests and RAG retrieval checks pass:
 ```bash
 python manage.py test
+python manage.py eval_chatbot
+# Optional: run live Groq prompt regression checks (requires GROQ_API_KEY)
+python manage.py eval_chatbot --live
 ```
 
 ---
