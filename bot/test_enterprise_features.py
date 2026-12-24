@@ -690,3 +690,101 @@ class VoiceNoteReplyTests(TestCase):
                     r200 = c.get("/media/incoming_media/recovered_img.jpg?mid=987654321")
                     self.assertEqual(r200.status_code, 200)
                     r200.close()
+
+
+class DeviceImageTests(TestCase):
+    def test_find_device_image_match_and_skip_troubleshooting(self):
+        from bot.views import find_device_image_match
+
+        self.assertEqual(find_device_image_match("Tell me about EC33 4G")[0], "ec33_4g.jpg")
+        self.assertEqual(find_device_image_match("Show me OBD tracker")[0], "obd_tracker.jpg")
+        self.assertEqual(find_device_image_match("FMC125 specs")[0], "teltonika_fmc125.png")
+        self.assertEqual(find_device_image_match("Volty GPS details")[0], "volty_tracker.jpg")
+        self.assertEqual(find_device_image_match("Bluetooth fuel sensor")[0], "fuel_sensor.jpg")
+        # Troubleshooting should not trigger product images
+        self.assertEqual(find_device_image_match("My EC33 device is offline"), (None, None))
+        self.assertEqual(find_device_image_match("Hello"), (None, None))
+
+    def test_serve_device_image_endpoint(self):
+        c = Client()
+        r200 = c.get("/api/device-image/ec33_4g.jpg")
+        self.assertEqual(r200.status_code, 200)
+        r200.close()
+
+        r404 = c.get("/api/device-image/nonexistent_device.jpg")
+        self.assertEqual(r404.status_code, 404)
+
+    @patch("bot.views.requests.post")
+    def test_send_whatsapp_message_image_url_payload(self, mock_post):
+        from bot.views import send_whatsapp_message
+
+        mock_post.return_value = MagicMock(
+            status_code=200,
+            json=MagicMock(return_value={"messages": [{"id": "wamid_img_1"}]}),
+        )
+        msg_id = send_whatsapp_message(
+            "919876543210",
+            "*EC33 4G GPS Tracker*",
+            image_url="https://example.com/api/device-image/ec33_4g.jpg",
+        )
+        self.assertEqual(msg_id, "wamid_img_1")
+        payload = mock_post.call_args[1]["json"]
+        self.assertEqual(payload["type"], "image")
+        self.assertEqual(payload["image"]["link"], "https://example.com/api/device-image/ec33_4g.jpg")
+        self.assertEqual(payload["image"]["caption"], "*EC33 4G GPS Tracker*")
+
+
+class LanguageLockTests(TestCase):
+    @patch("bot.tools_service.run_chat_with_tools")
+    def test_tanglish_stays_tanglish_even_with_location_and_okay(self, mock_chat):
+        from bot.views import get_ai_response
+
+        mock_msg = MagicMock()
+        mock_msg.content = "Seri bro, app refresh panni paarunga."
+        mock_chat.return_value = MagicMock(choices=[MagicMock(message=mock_msg)])
+
+        phone = "916382423693"
+        # "Location" and "kilometres" contain "lo", which previously falsely triggered Tenglish!
+        get_ai_response(phone, "Location show aga mattuku kilometres show aga matuku")
+        sys_prompt_1 = mock_chat.call_args[1]["messages_payload"][0]["content"]
+        self.assertIn("STRICT LANGUAGE & NAMING RULE:\n- The user is talking to you in Tanglish", sys_prompt_1)
+
+        # Save user message to history, then send short neutral "Okay"
+        ChatMessage.objects.create(phone_number=phone, role="user", content="Location show aga mattuku kilometres show aga matuku")
+        get_ai_response(phone, "Okay")
+        sys_prompt_2 = mock_chat.call_args[1]["messages_payload"][0]["content"]
+        self.assertIn("STRICT LANGUAGE & NAMING RULE:\n- The user is talking to you in Tanglish", sys_prompt_2)
+
+
+class SupportTicketToolTests(TestCase):
+    @patch("bot.tools_service.get_http_session")
+    def test_execute_create_support_ticket_tool(self, mock_session_fn):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 201
+        mock_resp.json.return_value = {
+            "success": True,
+            "ticket": {
+                "id": 42,
+                "ticket_number": "FT-2026-0042",
+                "category": "live_tracking",
+                "priority": "high",
+                "vehicle_number": "TN76BE9663",
+            },
+        }
+        mock_session_fn.return_value.post.return_value = mock_resp
+
+        out = execute_tool_call(
+            "create_support_ticket",
+            json.dumps({
+                "subject": "Kilometres not updating for TN76BE9663",
+                "description": "Live tracking works at 53 km/h but today km is stuck.",
+                "category": "live_tracking",
+                "vehicle_plate": "TN76BE9663",
+                "priority": "high",
+            }),
+            "916382423693",
+        )
+        parsed = json.loads(out)
+        self.assertTrue(parsed["created"])
+        self.assertEqual(parsed["ticket_number"], "FT-2026-0042")
+        self.assertEqual(parsed["vehicle_number"], "TN76BE9663")

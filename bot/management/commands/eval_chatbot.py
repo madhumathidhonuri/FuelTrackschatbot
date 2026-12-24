@@ -4,10 +4,24 @@ from bot.knowledge_service import rebuild_knowledge_index, search_knowledge
 
 
 GOLDEN_RAG_CASES = [
-    ("Tell me about Solar Cam 4G battery", "Solar_Cam_Catalog.pdf"),
+    ("Tell me about Solar Cam 4G battery", "Solar Cam"),
     ("Is AIS 140 mandatory for mining vehicles?", "ais140"),
-    ("How accurate is the digital fuel sensor?", "fuel"),
+    ("How accurate is the digital fuel sensor?", "99.2%"),
+    ("Tell me about Volty GPS tracker and which vehicles", "Volty"),
+    ("Explain V5 4G and V5 2G GPS tracker", "V5 4G"),
+    ("What are the features of EC33 4G and EC33 2G?", "EC33"),
+    ("Tell me about OBD GPS tracker", "OBD"),
+    ("Difference between FMB910, FMB920, FMC920, and FMC125", "Teltonika"),
+    ("Tell me about Italian wired and Bluetooth fuel sensors", "Bluetooth"),
     ("Dashcam DC 01 S recording", "dashcam"),
+    ("Does FuelTracks have a mobile app and web dashboard?", "Flutter Mobile App"),
+    ("What license tiers support fuel sensors?", "Advanced"),
+    ("How do I log in to the FuelTracks app?", "software_login"),
+    ("What is the 12V 40A relay cutoff switch?", "Relay Cutoff Switch"),
+    ("Which GPS protocols are supported by FuelTracks?", "BSTPL-17"),
+    ("Which GPS tracker is best for my car without cutting wires?", "OBD"),
+    ("Which tracker for EV or e-rickshaw?", "EC33"),
+    ("Which tracker and fuel sensor for heavy truck or tanker?", "FMC125"),
     ("What is the weather in Hyderabad today?", None),  # Should NOT retrieve product docs
 ]
 

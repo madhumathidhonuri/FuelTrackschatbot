@@ -36,17 +36,21 @@ _STOPWORDS = frozenset({
 })
 
 
+_TOKEN_RE = re.compile(r"[a-z0-9\u0c00-\u0c7f]+")
+_WS_RE = re.compile(r"\s+")
+
+
 def _tokenize(text):
     """Extract lowercase alphanumeric tokens, filtering short/stop words."""
     if not text:
         return []
-    tokens = re.findall(r"[a-z0-9\u0c00-\u0c7f]+", text.lower())
+    tokens = _TOKEN_RE.findall(text.lower())
     return [t for t in tokens if len(t) > 1 and t not in _STOPWORDS]
 
 
 def _chunk_text(text, chunk_size=550, overlap=80):
     """Split text into clean overlapping chunks at sentence/line boundaries."""
-    cleaned = re.sub(r"\s+", " ", (text or "")).strip()
+    cleaned = _WS_RE.sub(" ", (text or "")).strip()
     if not cleaned:
         return []
     if len(cleaned) <= chunk_size:
@@ -296,8 +300,8 @@ def search_knowledge(query, top_k=3, max_chars=1200, min_score=1.2):
         if len(results) >= top_k:
             break
         snippet = doc["text"]
-        if len(snippet) > 480:
-            snippet = snippet[:477] + "..."
+        if len(snippet) > 750:
+            snippet = snippet[:747] + "..."
         if used_chars + len(snippet) > max_chars and results:
             break
         if doc["chunk_id"] in seen_sources:
@@ -314,7 +318,7 @@ def search_knowledge(query, top_k=3, max_chars=1200, min_score=1.2):
     return results
 
 
-def format_knowledge_context(query, top_k=3, max_chars=1200):
+def format_knowledge_context(query, top_k=3, max_chars=1800):
     """
     Format retrieved RAG snippets into a compact prompt block for the LLM.
     Returns an empty string if no relevant snippets meet the threshold.

@@ -63,6 +63,45 @@ CHATBOT_TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "create_support_ticket",
+            "description": (
+                "Raise a support ticket in FuelTracks Admin for the software team when a customer has a "
+                "software/app/backend issue (e.g., kilometres/odometer not updating while vehicle is moving, "
+                "reports or trips not loading, alerts not triggering, app crash/bug, or unresolved offline issue)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "subject": {
+                        "type": "string",
+                        "description": "Short clear summary of the issue, e.g. 'Kilometres not updating for TN76BE9663'.",
+                    },
+                    "description": {
+                        "type": "string",
+                        "description": "Detailed description of the issue, vehicle number, and what was already checked.",
+                    },
+                    "category": {
+                        "type": "string",
+                        "enum": ["live_tracking", "reports_billing", "alerts", "fuel_sensor", "app_bug", "gps_offline", "other"],
+                        "description": "Ticket category for the software team.",
+                    },
+                    "vehicle_plate": {
+                        "type": "string",
+                        "description": "Optional vehicle registration number (e.g. 'TN76BE9663').",
+                    },
+                    "priority": {
+                        "type": "string",
+                        "enum": ["low", "medium", "high", "critical"],
+                        "description": "Ticket priority (default 'medium'; use 'high' if vehicle tracking/reports are blocked).",
+                    },
+                },
+                "required": ["subject", "description", "category"],
+            },
+        },
+    },
 ]
 
 
@@ -149,6 +188,43 @@ def _tool_search_knowledge_base(query):
     return {"found": True, "results": hits}
 
 
+def _tool_create_support_ticket(user_phone, subject, description, category="other", vehicle_plate=None, priority="medium"):
+    api_url = os.getenv("FUELTRACKS_API_URL", "https://api.fueltracks.in")
+    bot_secret = os.getenv("WHATSAPP_APP_SECRET", "")
+    payload = {
+        "phone": user_phone,
+        "subject": str(subject or "").strip(),
+        "description": str(description or "").strip(),
+        "category": category or "other",
+        "priority": priority or "medium",
+    }
+    if vehicle_plate:
+        payload["vehicle_number"] = str(vehicle_plate).strip()
+
+    try:
+        resp = get_http_session().post(
+            f"{api_url}/api/tickets/bot-create",
+            json=payload,
+            headers={"x-bot-secret": bot_secret},
+            timeout=5,
+        )
+        if resp.status_code in (200, 201):
+            data = resp.json()
+            ticket = data.get("ticket") or {}
+            return {
+                "created": True,
+                "ticket_number": ticket.get("ticket_number"),
+                "category": ticket.get("category"),
+                "priority": ticket.get("priority"),
+                "vehicle_number": ticket.get("vehicle_number"),
+            }
+        if resp.status_code == 404:
+            return {"created": False, "error": "No FuelTracks account found for this phone number."}
+        return {"created": False, "error": f"Backend returned status {resp.status_code}"}
+    except Exception as err:
+        return {"created": False, "error": str(err)}
+
+
 def execute_tool_call(tool_name, raw_arguments, user_phone):
     """Safely parse arguments and execute a single chatbot tool."""
     try:
@@ -164,6 +240,15 @@ def execute_tool_call(tool_name, raw_arguments, user_phone):
         result = _tool_get_customer_credentials(user_phone)
     elif tool_name == "search_knowledge_base":
         result = _tool_search_knowledge_base(args.get("query", ""))
+    elif tool_name == "create_support_ticket":
+        result = _tool_create_support_ticket(
+            user_phone=user_phone,
+            subject=args.get("subject", "Customer Support Issue"),
+            description=args.get("description", "Issue reported via WhatsApp"),
+            category=args.get("category", "other"),
+            vehicle_plate=args.get("vehicle_plate"),
+            priority=args.get("priority", "medium"),
+        )
     else:
         result = {"error": f"Unknown tool: {tool_name}"}
 

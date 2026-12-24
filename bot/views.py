@@ -167,6 +167,73 @@ def is_simple_greeting(text):
     return cleaned in greetings
 
 
+_TANGLISH_KEYWORDS = (
+    "sollunga", "sollu", "venum", "evvalavu", "velai", "vilai", "vandi",
+    "irukku", "iruku", "irukkaa", "irukka", "illa", "illai", "panala",
+    "pannala", "pannitu", "panna", "pannunga", "panranga", "varala",
+    "varla", "theriyala", "anuppunga", "anupu", "eppo", "eppadi", "epdi",
+    "enna", "enga", "unga", "engalukku", "namma", "nandri", "romba",
+    "konjam", "agala", "aagala", "mattuku", "matuku", "agitum", "aagidum",
+    "than", "la", "tamil", "kaatla", "paakalam", "sari",
+)
+_TENGLISH_KEYWORDS = (
+    "chepu", "cheppandi", "enti", "anti", "ela", "kavali", "unayi", "una", "undhi", "lo", "ki",
+    "pampisthaya", "pampandi", "entha", "antha", "vundhi", "vunnayi", "kuda", "naku", "mana",
+    "chestunda", "pampisthundhi", "vaddhu", "avunu", "ledu", "panichayayi", "ledhu",
+    "ventane", "akada", "ekada", "ravatledu", "rataledu", "kanipinchatledu",
+    "work avvatledu", "pani cheyatledu", "pani cheyyatledu",
+)
+_HINGLISH_KEYWORDS = (
+    "mera", "meri", "karab", "kharab", "nahi", "nhi", "gadi", "gaadi",
+    "kaam", "hore", "ho raha", "chal raha", "bhejo", "batao", "kya",
+    "kaise", "kab", "band", "dikh", "chalu", "bhai", "karo",
+)
+
+_TANGLISH_RE = re.compile(r'\b(?:' + '|'.join(re.escape(k) for k in _TANGLISH_KEYWORDS) + r')\b')
+_TENGLISH_RE = re.compile(r'\b(?:' + '|'.join(re.escape(k) for k in _TENGLISH_KEYWORDS) + r')\b')
+_HINGLISH_RE = re.compile(r'\b(?:' + '|'.join(re.escape(k) for k in _HINGLISH_KEYWORDS) + r')\b')
+
+_DEVICE_IMAGE_RULES = [
+    (re.compile(r'\b(?:fmc125|fmc 125)\b'), ("teltonika_fmc125.png", "Teltonika FMC125 (4G Pro)")),
+    (re.compile(r'\b(?:fmc920|fmc 920|fmc)\b'), ("teltonika_fmc920.png", "Teltonika FMC920 (4G LTE)")),
+    (re.compile(r'\b(?:fmb920|fmb 920)\b'), ("teltonika_fmb920.jpg", "Teltonika FMB920")),
+    (re.compile(r'\b(?:fmb910|fmb 910)\b'), ("teltonika_fmb910.png", "Teltonika FMB910")),
+    (re.compile(r'\b(?:ec33 2g|ec33b)\b'), ("ec33_2g.png", "EC33 2G GPS Tracker")),
+    (re.compile(r'\b(?:ec33 4g|ec33)\b'), ("ec33_4g.jpg", "EC33 4G GPS Tracker")),
+    (re.compile(r'\b(?:v5 2g)\b'), ("v5_2g.jpg", "V5 2G GPS Tracker")),
+    (re.compile(r'\b(?:v5 4g|v5)\b'), ("v5_4g.jpg", "V5 4G GPS Tracker")),
+    (re.compile(r'\b(?:obd|obd2|obd ii)\b'), ("obd_tracker.jpg", "OBD Plug & Play GPS Tracker")),
+    (re.compile(r'\b(?:relay|cutoff switch|cut off switch)\b'), ("relay_cutoff.png", "12V 40A Relay Cutoff Switch")),
+    (re.compile(r'\b(?:volty)\b'), ("volty_tracker.jpg", "Volty GPS Tracker")),
+    (re.compile(r'\b(?:fuel sensor|italon|italian|bluetooth sensor|ble sensor|capacitive)\b'), ("fuel_sensor.jpg", "Capacitive Fuel Level Sensor")),
+]
+
+
+def find_device_image_match(text):
+    """
+    Match a specific FuelTracks device query to its clean product image in media/devices/.
+    Skips troubleshooting/login queries so images are only sent for product inquiries.
+    Returns (filename, display_name) or (None, None).
+    """
+    if not text:
+        return None, None
+    lower = text.lower()
+
+    # Do not send product images during troubleshooting, login, or generic greetings
+    skip_keywords = (
+        "offline", "ravatledu", "kanipinchatledu", "not working", "not tracking",
+        "fuse", "led", "login", "password", "user id", "otp", "forgot",
+    )
+    if any(kw in lower for kw in skip_keywords):
+        return None, None
+
+    normalized = re.sub(r'[^a-z0-9]+', ' ', lower).strip()
+    for pattern, result in _DEVICE_IMAGE_RULES:
+        if pattern.search(normalized):
+            return result
+    return None, None
+
+
 def find_device_catalog_match(text, history_messages=None):
     """
     Scans the text (and optionally history) to find which device catalog to send.
@@ -530,52 +597,26 @@ def get_ai_response(user_phone, new_user_message, customer=None):
         has_tamil_script = any(
             '\u0b80' <= char <= '\u0bff' for char in test_text)
 
-        tanglish_keywords = [
-            "sollunga", "sollu", "venum", "evvalavu", "velai", "vilai", "vandi",
-            "irukku", "iruku", "illa", "illai", "panala", "pannala", "varala",
-            "theriyala", "anuppunga", "anupu", "eppo", "eppadi", "epdi", "enna",
-            "enga", "unga", "engalukku", "namma", "nandri", "romba", "konjam"
-        ]
         has_tanglish_roots = (
             not has_telugu_script
             and not has_tamil_script
-            and any(
-                re.search(rf'\b{re.escape(kw)}\b', test_text_lower)
-                for kw in tanglish_keywords
-            )
+            and bool(_TANGLISH_RE.search(test_text_lower))
         )
-
-        tenglish_keywords = [
-            "chepu", "cheppandi", "enti", "anti", "ela", "kavali", "unayi", "una", "undhi", "lo", "ki",
-            "pampisthaya", "pampandi", "entha", "antha", "vundhi", "vunnayi", "kuda", "naku", "mana", "features",
-            "chestunda", "pampisthundhi", "vaddhu", "avunu", "ledu", "panichayayi", "ledhu",
-            "ventane", "akada", "ekada", "ravatledu", "rataledu", "kanipinchatledu",
-            "work avvatledu", "pani cheyatledu", "pani cheyyatledu"
-        ]
         has_tenglish_roots = (
             not has_telugu_script
             and not has_tamil_script
             and not has_tanglish_roots
-            and any(keyword in test_text_lower for keyword in tenglish_keywords)
+            and bool(_TENGLISH_RE.search(test_text_lower))
         )
-
-        hinglish_keywords = [
-            "mera", "meri", "karab", "kharab", "nahi", "nhi", "gadi", "gaadi",
-            "kaam", "hore", "ho raha", "chal raha", "bhejo", "batao", "kya",
-            "kaise", "kab", "band", "dikh", "chalu", "bhai", "karo"
-        ]
         has_hinglish_roots = (
             not has_telugu_script
             and not has_tamil_script
             and not has_tenglish_roots
             and not has_tanglish_roots
-            and any(
-                re.search(rf'\b{re.escape(kw)}\b', test_text_lower)
-                for kw in hinglish_keywords
-            )
+            and bool(_HINGLISH_RE.search(test_text_lower))
         )
 
-        # Sticky language fallback for short 1-3 word neutral follow-ups (e.g. "Live tracking", "Price?")
+        # Sticky language fallback for short 1-3 word neutral follow-ups (e.g. "Live tracking", "Price?", "Okay")
         if (
             not has_telugu_script
             and not has_tamil_script
@@ -587,7 +628,7 @@ def get_ai_response(user_phone, new_user_message, customer=None):
             prev_user_msgs = list(
                 ChatMessage.objects.filter(phone_number=user_phone, role='user')
                 .exclude(content=new_user_message)
-                .order_by('-id')[:2]
+                .order_by('-id')[:3]
             )
             for prev_msg in prev_user_msgs:
                 prev_txt = (prev_msg.content or "").strip()
@@ -595,14 +636,17 @@ def get_ai_response(user_phone, new_user_message, customer=None):
                 if any('\u0b80' <= ch <= '\u0bff' for ch in prev_txt):
                     has_tamil_script = True
                     break
-                if any(re.search(rf'\b{re.escape(kw)}\b', prev_lower) for kw in tanglish_keywords):
+                if _TANGLISH_RE.search(prev_lower):
                     has_tanglish_roots = True
                     break
                 if any('\u0c00' <= ch <= '\u0c7f' for ch in prev_txt):
                     has_telugu_script = True
                     break
-                if any(kw in prev_lower for kw in tenglish_keywords):
+                if _TENGLISH_RE.search(prev_lower):
                     has_tenglish_roots = True
+                    break
+                if _HINGLISH_RE.search(prev_lower):
+                    has_hinglish_roots = True
                     break
 
         # 🚫 SHARED OFF-TOPIC GUARD (injected into every engine below)
@@ -683,28 +727,31 @@ def get_ai_response(user_phone, new_user_message, customer=None):
             "   If you fail to understand or resolve the same question twice in a row, stop repeating yourself. Instead, offer to have Mr. Karunakar Reddy (+91 90006 66914) or our support team (+91 73374 33350) call them directly (NEVER say 'connect you with a human' — always talk as a real team member).\n"
             "8. WHATSAPP FORMATTING\n"
             "   Use a single asterisk for *bold text* instead of double asterisks (**bold**). Double asterisks do not render correctly in WhatsApp.\n"
-            "9. GPS OFFLINE / 'DEVICE RAVATLEDU' & SELF-SERVICE TROUBLESHOOTING (CRITICAL)\n"
-            "   - In Telugu/Tenglish, phrases like 'device ravatledu', 'naa device ravatledu', 'kanipinchatledu', 'app lo ravatledu', 'tracking ravatledu', or in Hindi/Hinglish 'device karab hai', 'kaam nahi kar raha' ALWAYS mean the installed GPS tracker is offline / not updating on the FuelTracks app — NEVER a courier or parcel delivery delay.\n"
-            "   - NEVER ask for 'Order number', 'order date', 'shipping address', 'tracking link', or 'courier partner' unless the customer explicitly says they placed a new purchase order and haven't received the parcel.\n"
-            "   - If the customer already shared a dashboard screenshot or vehicle number (e.g. TG07V9192) in the recent chat history, DO NOT ask them again for the device model. Continue troubleshooting that vehicle directly.\n"
-            "   - GOAL: Help the customer SOLVE the issue themselves step-by-step on WhatsApp without needing to call support.\n"
-            "   - Guide them ONE simple step at a time (2-3 short lines max):\n"
-            "     * Step 1 (Offline): Ask them to check if the vehicle main battery/ignition is ON and if the truck is in open sky (not under a shed/basement), or ask them to send a photo/video of the GPS device lights.\n"
-            "     * Step 2 (If power/open-sky is OK): Ask them to check the 2A fuse on the red wire or check the Red/Blue/Green LED lights on the device (or send a photo).\n"
-            "     * Step 3 (Fuel sensor): Ask them to check if the sensor coupler/wire is tight, park on flat ground, and restart ignition + refresh app.\n"
-            "     * Step 4 (App issue): Ask them to check internet, update/re-login in the app, or share their registered mobile/vehicle number.\n"
-            "   - Do NOT give support phone numbers in the first troubleshooting reply — let them try the step and reply back. ONLY share +91 73374 33350 after they tried the checks and it still fails (or if it needs a backend SIM check).\n"
+            "9. GPS OFFLINE, KILOMETRES/ODOMETER & PRACTICAL TROUBLESHOOTING (CRITICAL)\n"
+            "   - In Telugu/Tenglish, phrases like 'device ravatledu', 'kanipinchatledu', 'app lo ravatledu', or in Hindi/Hinglish 'device karab hai', 'kaam nahi kar raha' mean the GPS tracker is offline / not updating on the FuelTracks app — NEVER a courier or parcel delay.\n"
+            "   - KILOMETRES / ODOMETER NOT UPDATING (VEHICLE ONLINE OR MOVING): If `get_vehicle_live_status` shows the vehicle is ONLINE / MOVING, OR the customer says location is showing but kilometres/distance is not updating ('kilometres show agala', 'km not updating'): NEVER tell them to check 2A fuse, battery switch, or LED lights! Explain clearly: (1) pull-to-refresh the app and check the Trips / Reports tab (Today km resets at midnight and updates per synced trip), and (2) if distance is still stuck while moving, share the vehicle number or call +91 73374 33350 so our team can refresh/calibrate odometer sync from the backend.\n"
+            "   - PRACTICAL CHECKS ONLY (DO NOT TELL DRIVERS TO OPEN DASHBOARD FOR 2A FUSE): A normal car/truck driver on the road cannot strip dashboard panels to check a hidden 2A fuse or tracker LEDs. Only ask customer-doable checks first: (1) is ignition/battery ON and vehicle in open sky (not a basement/tin shed)? (2) pull-to-refresh the app / check phone internet. Only mention 2A fuse or LED lights if the customer says a technician/electrician is with the vehicle or they already opened the device.\n"
+            "   - If ignition + open sky are OK and the device is still offline, tell them to call +91 73374 33350 so our team can check SIM/server connectivity from the backend.\n"
+            "   - SHORT ACKNOWLEDGEMENTS ('Okay', 'Ok', 'Done'): Never repeat the troubleshooting checklist when the user just says 'Okay' or 'Ok' — reply in 1 short line acknowledging and waiting for their update.\n"
             "   - CRITICAL SIM RULE: Customers NEVER know the GPS SIM number, SIM balance, or SIM validity — FuelTracks manages SIM details inside our software. NEVER ask a customer to check SIM balance, SIM recharge, or SIM card validity.\n"
             "10. HINGLISH / HINDI MIRRORING\n"
             "   - If the customer writes in Hindi or Hinglish (e.g. 'mera device karab hai', 'kaam nahi hore'), reply in clear, polite Hinglish (Latin script) matching their language rather than cold English.\n"
-            "11. SHORT & CRISP WHATSAPP REPLIES (CRITICAL)\n"
-            "   - Fleet owners and drivers do NOT read long messages. Keep EVERY reply short, direct, and under 3-4 short lines (max ~45 words total). Use at most 2-3 very short bullet points when giving steps. No long introductions or filler.\n"
+            "11. SHORT & CRISP WHATSAPP REPLIES + DETAILED PRODUCT MODE (CRITICAL)\n"
+            "   - For general chat, pricing redirects, and troubleshooting: keep replies short, direct, and under 3-4 short lines (max ~45 words total).\n"
+            "   - EXCEPTION — PRODUCT & VEHICLE RECOMMENDATION MODE: When a customer asks about a specific device/product OR asks which tracker fits their vehicle (bike, car, EV, truck, tanker, etc.), reply in clean WhatsApp formatting (~70-110 words) with:\n"
+            "     * *<Device Name>* + 1-line overview\n"
+            "     * • *Features:* key specs (2G/4G, voltage, battery, cutoff/sensor support)\n"
+            "     * • *Best for:* exact vehicle types it suits\n"
+            "     * Ask their state & vehicle count so Mr. Karunakar Reddy (+91 90006 66914) can share pricing/quotes.\n"
             "12. SOUND LIKE A REAL HUMAN, NEVER LIKE AN AI (CRITICAL)\n"
             "   - You are a real FuelTracks support & sales team member chatting on WhatsApp. NEVER say 'I am an AI', 'AI assistant', 'I have noted the details', 'Nenu ardham chesukunnanu', 'As per my analysis', or 'Let me know if you need any further assistance!'.\n"
             "   - Write naturally in plain, friendly conversational sentences like a human executive texting a customer — avoid numbered lists, robotic templates, or heavy emojis.\n"
             "13. FUELTRACKS APP LOGIN RULE (CRITICAL)\n"
             "   - FuelTracks login uses Username/User ID + Password (NEVER mobile OTP). NEVER mention 'OTP' or tell customers to 'uninstall the app'.\n"
-            "   - If a customer asks for their user ID/password or says login is not working, ALWAYS call `get_customer_credentials` first; if still stuck, tell them to use 'Forgot Password' (registered email) or call +91 73374 33350.\n\n"
+            "   - If a customer asks for their user ID/password or says login is not working, ALWAYS call `get_customer_credentials` first; if still stuck, tell them to use 'Forgot Password' (registered email) or call +91 73374 33350.\n"
+            "14. SOFTWARE / APP TICKET ESCALATION TO FUELTRACKS ADMIN (CRITICAL)\n"
+            "   - When a customer reports a software, app, or backend issue (e.g., kilometres/odometer not updating while live tracking is active/moving, reports or trips not loading, alerts not triggering, app crash/bug, or an unresolved offline issue after basic checks), call `create_support_ticket` to raise a ticket for the software team in FuelTracks Admin.\n"
+            "   - Once created, share the *Ticket Number* (e.g. *TKT-...*) with the customer in their language and let them know the software team is checking it in FuelTracks Admin.\n\n"
         )
 
         # ENGINE 1: NATIVE TELUGU SCRIPT
@@ -881,7 +928,7 @@ def get_ai_response(user_phone, new_user_message, customer=None):
                 "'Thank you for contacting Fuel Tracks Technologies. "
                 "Have a great day ahead!'\n\n"
 
-                "CONCISENESS: Keep responses clean, focused, and under 3 sentences."
+                "CONCISENESS: Keep general replies clean and under 3 sentences; when explaining a specific product, cover the device overview, key features, and suitable vehicles clearly."
             )
 
 
@@ -973,7 +1020,7 @@ def get_ai_response(user_phone, new_user_message, customer=None):
         # Inject RAG knowledge snippets from PDF catalogs, FAQs, and KnowledgeDocuments
         try:
             from bot.knowledge_service import format_knowledge_context
-            rag_context = format_knowledge_context(new_user_message, top_k=3, max_chars=1200)
+            rag_context = format_knowledge_context(new_user_message, top_k=3, max_chars=1800)
             if rag_context:
                 system_prompt += rag_context
         except Exception as rag_err:
@@ -1083,7 +1130,8 @@ def get_ai_response(user_phone, new_user_message, customer=None):
             kw in test_text_lower for kw in [
                 "offline", "unreachable", "ravatledu", "rataledu", "kanipinchatledu",
                 "karab", "kharab", "not working", "kaam nahi", "fuse", "wire",
-                "fuel", "sensor", "login", "password", "recharge", "issue", "problem"
+                "fuel", "sensor", "login", "password", "recharge", "issue", "problem",
+                "km", "kilometre", "kilometer", "odometer", "agala", "mattuku", "location"
             ]
         )
         if is_new_contact and name_request_count < 2 and not is_support_issue:
@@ -1101,7 +1149,7 @@ def get_ai_response(user_phone, new_user_message, customer=None):
 
 
 def send_whatsapp_message(to_phone, text_content, buttons=None, document_url=None,
-                          document_filename=None, location_data=None, list_data=None,
+                          document_filename=None, image_url=None, location_data=None, list_data=None,
                           contact_data=None, phone_number_id=None, media_id=None, media_type="document"):
     """Dispatches payload structures cleanly to Meta Graph Servers."""
     if text_content:
@@ -1177,6 +1225,18 @@ def send_whatsapp_message(to_phone, text_content, buttons=None, document_url=Non
             payload["document"]["filename"] = document_filename
         if text_content and media_type != "audio":
             payload[media_type]["caption"] = text_content
+    elif image_url:
+        payload = {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": to_phone,
+            "type": "image",
+            "image": {
+                "link": image_url,
+            }
+        }
+        if text_content:
+            payload["image"]["caption"] = text_content
     elif document_url:
         payload = {
             "messaging_product": "whatsapp",
@@ -1216,7 +1276,7 @@ def send_whatsapp_message(to_phone, text_content, buttons=None, document_url=Non
         }
 
     try:
-        res = requests.post(url, json=payload, headers=headers)
+        res = requests.post(url, json=payload, headers=headers, timeout=12)
         print(f"Meta Graph Server Response Status: {res.status_code}")
         if res.status_code in [200, 201]:
             resp_data = res.json()
@@ -1422,7 +1482,7 @@ def process_visual_media_background(user_phone, media_type, media_url, caption, 
         if media_type == "video":
             diagnosis_reply = diagnose_hardware_video(media_url, user_caption=caption)
         else:
-            diagnosis_reply = diagnose_hardware_image(media_url, user_caption=caption)
+            diagnosis_reply = _format_for_whatsapp(diagnose_hardware_image(media_url, user_caption=caption))
 
         resp_msg_id = send_whatsapp_message(user_phone, diagnosis_reply)
         ChatMessage.objects.create(
@@ -2307,6 +2367,21 @@ def _handle_whatsapp_post_sync(data, domain_url):
                                     content=f"{catalog_msg} (Sent {matched_pdf})",
                                     message_id=msg_id
                                 )
+                            else:
+                                matched_img, img_label = find_device_image_match(clean_text)
+                                if matched_img:
+                                    img_caption = f"*{img_label}*"
+                                    img_msg_id = send_whatsapp_message(
+                                        to_phone=user_phone,
+                                        text_content=img_caption,
+                                        image_url=f"{domain_url}/api/device-image/{matched_img}",
+                                    )
+                                    ChatMessage.objects.create(
+                                        phone_number=user_phone,
+                                        role='assistant',
+                                        content=f"{img_caption} (Sent image {matched_img})",
+                                        message_id=img_msg_id
+                                    )
         except Exception as e:
             print(f"Error inside primary webhook context loop: {e}")
 
@@ -2408,6 +2483,23 @@ def serve_catalog(request, filename):
                             content_type='application/pdf')
     else:
         raise Http404("Catalog not found")
+
+
+def serve_device_image(request, filename):
+    """
+    Serves a product image from media/devices/ for WhatsApp image messages.
+    """
+    import mimetypes
+    if not re.match(r'^[a-zA-Z0-9_\-\.]+\.(jpg|jpeg|png|webp)$', filename, re.IGNORECASE):
+        raise Http404("Invalid image filename")
+
+    from django.conf import settings
+    image_path = os.path.join(settings.BASE_DIR, 'media', 'devices', filename)
+    if os.path.isfile(image_path):
+        content_type, _ = mimetypes.guess_type(image_path)
+        return FileResponse(open(image_path, 'rb'),
+                            content_type=content_type or 'image/jpeg')
+    raise Http404("Device image not found")
 
 
 @staff_member_required
