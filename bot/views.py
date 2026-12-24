@@ -1962,10 +1962,11 @@ def _handle_whatsapp_post_sync(data, domain_url):
 
                     # 🌟 INTERCEPTION: Native Map Pin Routing
                     location_triggers = [
-                        "office location", "లొకేషన్", "మ్యాప్", "map", "address",
-                        "చిరునామా", "location pamp"
+                        "office location", "office map", "office address", "company address",
+                        "head office", "branch location", "where is your office",
+                        "ఆఫీస్ లొకేషన్", "ఆఫీస్ మ్యాప్", "చిరునామా", "location pamp"
                     ]
-                    device_triggers = ["tracker", "ట్రాకర్",
+                    device_triggers = ["tracker", "ట్రాకర్", "vehicle", "moving", "ticket", "report",
                                        "gps", "జిపిఎస్", "device", "పరికరం"]
                     is_device_query = has_keyword_match(
                         clean_text, device_triggers)
@@ -2351,7 +2352,25 @@ def _handle_whatsapp_post_sync(data, domain_url):
                             matched_pdf, _ = find_device_catalog_match(
                                 clean_text, history_texts)
 
-                            if matched_pdf and matched_pdf in CATALOG_METADATA:
+                            matched_img, img_label = find_device_image_match(clean_text)
+                            explicit_pdf_request = any(
+                                kw in clean_text for kw in ("pdf", "catalog", "catalogue", "brochure", "pampandi")
+                            )
+
+                            if matched_img and not explicit_pdf_request:
+                                img_caption = f"*{img_label}*"
+                                img_msg_id = send_whatsapp_message(
+                                    to_phone=user_phone,
+                                    text_content=img_caption,
+                                    image_url=f"{domain_url}/api/device-image/{matched_img}",
+                                )
+                                ChatMessage.objects.create(
+                                    phone_number=user_phone,
+                                    role='assistant',
+                                    content=f"{img_caption} (Sent image {matched_img})",
+                                    message_id=img_msg_id
+                                )
+                            elif matched_pdf and matched_pdf in CATALOG_METADATA:
                                 catalog_msg = CATALOG_METADATA[matched_pdf][
                                     "te"] if has_telugu_script else CATALOG_METADATA[matched_pdf]["en"]
 
@@ -2367,21 +2386,6 @@ def _handle_whatsapp_post_sync(data, domain_url):
                                     content=f"{catalog_msg} (Sent {matched_pdf})",
                                     message_id=msg_id
                                 )
-                            else:
-                                matched_img, img_label = find_device_image_match(clean_text)
-                                if matched_img:
-                                    img_caption = f"*{img_label}*"
-                                    img_msg_id = send_whatsapp_message(
-                                        to_phone=user_phone,
-                                        text_content=img_caption,
-                                        image_url=f"{domain_url}/api/device-image/{matched_img}",
-                                    )
-                                    ChatMessage.objects.create(
-                                        phone_number=user_phone,
-                                        role='assistant',
-                                        content=f"{img_caption} (Sent image {matched_img})",
-                                        message_id=img_msg_id
-                                    )
         except Exception as e:
             print(f"Error inside primary webhook context loop: {e}")
 
