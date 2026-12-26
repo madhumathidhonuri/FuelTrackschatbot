@@ -1566,6 +1566,26 @@ def _handle_whatsapp_post_sync(data, domain_url):
                 if recipient_phone_number_id:
                     _phone_number_id_ctx.set(recipient_phone_number_id)
 
+                if "calls" in value:
+                    voice_agent_url = os.getenv("VOICE_AGENT_WEBHOOK_URL", "").strip()
+                    if voice_agent_url:
+                        import threading
+
+                        def _forward_call_webhook(target_url, payload):
+                            try:
+                                requests.post(target_url, json=payload, timeout=10)
+                            except Exception as fwd_err:
+                                print(f"[ERROR] Failed to forward call webhook: {fwd_err}")
+
+                        threading.Thread(
+                            target=_forward_call_webhook,
+                            args=(voice_agent_url, data),
+                            daemon=True,
+                        ).start()
+                    else:
+                        print("[INFO] Received Meta 'calls' webhook, but VOICE_AGENT_WEBHOOK_URL is not set.")
+                    return JsonResponse({"status": "success"})
+
                 if "statuses" in value:
                     status_obj = value["statuses"][0]
                     msg_id = status_obj.get("id")
