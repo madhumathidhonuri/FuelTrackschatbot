@@ -1573,7 +1573,8 @@ def _handle_whatsapp_post_sync(data, domain_url):
 
                         def _forward_call_webhook(target_url, payload):
                             try:
-                                requests.post(target_url, json=payload, timeout=10)
+                                import requests as _req
+                                _req.post(target_url, json=payload, timeout=10)
                             except Exception as fwd_err:
                                 print(f"[ERROR] Failed to forward call webhook: {fwd_err}")
 
