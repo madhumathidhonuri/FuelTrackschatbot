@@ -1569,8 +1569,6 @@ def _handle_whatsapp_post_sync(data, domain_url):
                 if "calls" in value:
                     voice_agent_url = os.getenv("VOICE_AGENT_WEBHOOK_URL", "").strip()
                     if voice_agent_url:
-                        import threading
-
                         def _forward_call_webhook(target_url, payload):
                             try:
                                 import requests as _req
@@ -1578,26 +1576,23 @@ def _handle_whatsapp_post_sync(data, domain_url):
                             except Exception as fwd_err:
                                 print(f"[ERROR] Failed to forward call webhook: {fwd_err}")
 
-                        threading.Thread(
-                            target=_forward_call_webhook,
-                            args=(voice_agent_url, data),
-                            daemon=True,
-                        ).start()
+                        from bot.async_queue import submit_webhook_task
+                        submit_webhook_task(_forward_call_webhook, voice_agent_url, data)
                     else:
                         print("[INFO] Received Meta 'calls' webhook, but VOICE_AGENT_WEBHOOK_URL is not set.")
                     return JsonResponse({"status": "success"})
 
                 if "statuses" in value:
-                    status_obj = value["statuses"][0]
-                    msg_id = status_obj.get("id")
-                    status_text = status_obj.get("status")
-                    if msg_id and status_text:
-                        ChatMessage.objects.filter(
-                            message_id=msg_id).update(
-                            status=status_text)
-                        rec_qs = BroadcastRecipient.objects.filter(wamid=msg_id)
-                        if rec_qs.exists():
-                            rec_qs.update(status=status_text)
+                    for status_obj in value["statuses"]:
+                        msg_id = status_obj.get("id")
+                        status_text = status_obj.get("status")
+                        if msg_id and status_text:
+                            ChatMessage.objects.filter(
+                                message_id=msg_id).update(
+                                status=status_text)
+                            rec_qs = BroadcastRecipient.objects.filter(wamid=msg_id)
+                            if rec_qs.exists():
+                                rec_qs.update(status=status_text)
                             task_ids = list(rec_qs.values_list('task_id', flat=True).distinct())
                             for t_id in task_ids:
                                 del_count = BroadcastRecipient.objects.filter(task_id=t_id, status='delivered').count()
@@ -2461,7 +2456,7 @@ def serve_media(request, path):
 
     media_root = os.path.abspath(str(dj_settings.MEDIA_ROOT))
     full_path = os.path.abspath(os.path.join(media_root, clean_rel))
-    if not full_path.startswith(media_root):
+    if os.path.commonpath([media_root, full_path]) != media_root:
         return HttpResponse("Forbidden", status=403)
 
     if not os.path.isfile(full_path):
@@ -2549,9 +2544,11 @@ def broadcast_cron_trigger_view(request):
     Pings every 1-2 minutes to keep Render awake and process chunks automatically in background.
     Secured via secret key in query parameter: ?key=CRON_SECRET_KEY
     """
-    cron_key = os.getenv("CRON_SECRET_KEY", "fueltracks_cron_2026")
+    cron_key = os.getenv("CRON_SECRET_KEY", "").strip()
+    if not cron_key:
+        return JsonResponse({"error": "CRON_SECRET_KEY not configured"}, status=503)
     provided_key = request.GET.get("key", "")
-    if provided_key != cron_key:
+    if not hmac.compare_digest(provided_key, cron_key):
         return JsonResponse({"error": "Unauthorized cron secret key"}, status=401)
 
     from bot.models import BroadcastTask
