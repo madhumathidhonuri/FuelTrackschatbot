@@ -1550,10 +1550,159 @@ def whatsapp_webhook(request):
     return HttpResponse("Method not allowed", status=405)
 
 
+def _normalize_lead_phone(raw_phone):
+    """Normalize a phone number from a Facebook Lead Form to WhatsApp format."""
+    if not raw_phone:
+        return ""
+    digits = "".join(ch for ch in str(raw_phone) if ch.isdigit())
+    if len(digits) == 10:
+        return "91" + digits
+    return digits
+
+
+def _handle_page_leadgen_event(data, domain_url):
+    """Handle incoming Meta Page 'leadgen' webhook events from Facebook Lead Form ads."""
+    access_token = (
+        os.getenv("META_PAGE_ACCESS_TOKEN", "").strip()
+        or os.getenv("WHATSAPP_TOKEN", "").strip()
+    )
+    processed = 0
+
+    for entry in data.get("entry", []):
+        for change in entry.get("changes", []):
+            if change.get("field") != "leadgen":
+                continue
+
+            value = change.get("value", {}) or {}
+            leadgen_id = value.get("leadgen_id")
+            if not leadgen_id:
+                continue
+
+            ad_id = value.get("ad_id")
+            form_id = value.get("form_id")
+            print(f"[LEADGEN] Received Facebook Lead Form submission: leadgen_id={leadgen_id}, ad_id={ad_id}, form_id={form_id}")
+
+            lead_fields = {}
+            ad_name = ""
+            campaign_name = ""
+
+            if access_token:
+                try:
+                    import requests as _req
+                    graph_url = f"https://graph.facebook.com/v21.0/{leadgen_id}"
+                    resp = _req.get(
+                        graph_url,
+                        params={
+                            "fields": "field_data,ad_id,ad_name,campaign_name,form_id,created_time",
+                            "access_token": access_token,
+                        },
+                        timeout=15,
+                    )
+                    if resp.status_code == 200:
+                        lead_data = resp.json()
+                        ad_id = ad_id or lead_data.get("ad_id")
+                        ad_name = lead_data.get("ad_name") or ""
+                        campaign_name = lead_data.get("campaign_name") or ""
+                        for item in lead_data.get("field_data", []):
+                            name = (item.get("name") or "").strip().lower()
+                            values = item.get("values") or []
+                            if name and values:
+                                lead_fields[name] = str(values[0]).strip()
+                    else:
+                        print(f"[LEADGEN] Graph API error {resp.status_code} for lead {leadgen_id}: {resp.text[:200]}")
+                except Exception as fetch_err:
+                    print(f"[LEADGEN] Failed to fetch lead {leadgen_id}: {fetch_err}")
+            else:
+                print("[LEADGEN] META_PAGE_ACCESS_TOKEN / WHATSAPP_TOKEN not set; cannot fetch lead details.")
+
+            raw_phone = (
+                lead_fields.get("phone_number")
+                or lead_fields.get("phone")
+                or lead_fields.get("whatsapp_number")
+                or lead_fields.get("mobile")
+                or ""
+            )
+            user_phone = _normalize_lead_phone(raw_phone)
+            if not user_phone:
+                print(f"[LEADGEN] No phone number found for leadgen_id={leadgen_id}; skipping WhatsApp send.")
+                continue
+
+            full_name = (
+                lead_fields.get("full_name")
+                or " ".join(
+                    part for part in [lead_fields.get("first_name", ""), lead_fields.get("last_name", "")] if part
+                ).strip()
+                or "New Fleet Contact"
+            )
+            state = lead_fields.get("state") or lead_fields.get("city") or ""
+
+            matched_campaign = None
+            if ad_id:
+                matched_campaign = AdCampaign.objects.filter(ad_id=str(ad_id), is_active=True).first()
+            if not matched_campaign and (campaign_name or ad_name):
+                haystack = f"{campaign_name} {ad_name}".lower()
+                for campaign in AdCampaign.objects.filter(is_active=True):
+                    if campaign.headline_keywords:
+                        keywords = [kw.strip().lower() for kw in campaign.headline_keywords.split(",") if kw.strip()]
+                        if any(kw in haystack for kw in keywords):
+                            matched_campaign = campaign
+                            break
+
+            customer, _ = FleetCustomer.objects.get_or_create(
+                phone_number=user_phone,
+                defaults={"owner_name": full_name, "referred_by": matched_campaign},
+            )
+            updated_fields = []
+            if full_name and full_name != "New Fleet Contact" and customer.owner_name in ("", "New Fleet Contact", None):
+                customer.owner_name = full_name
+                updated_fields.append("owner_name")
+            if matched_campaign and not customer.referred_by:
+                customer.referred_by = matched_campaign
+                updated_fields.append("referred_by")
+            if state and hasattr(customer, "state") and not customer.state:
+                customer.state = state
+                updated_fields.append("state")
+            if updated_fields:
+                customer.save(update_fields=updated_fields)
+
+            if matched_campaign and matched_campaign.welcome_message:
+                welcome_reply = matched_campaign.welcome_message
+            else:
+                greeting_name = full_name if full_name != "New Fleet Contact" else "there"
+                welcome_reply = (
+                    f"Hello {greeting_name}! Thanks for submitting your details on our Facebook Ad. "
+                    "I'm the FuelTracks AI assistant. How can I help you with GPS trackers, fuel sensors, "
+                    "or fleet monitoring today?"
+                )
+
+            msg_id = send_whatsapp_message(user_phone, welcome_reply)
+            ChatMessage.objects.create(
+                phone_number=user_phone,
+                role="assistant",
+                content=welcome_reply,
+                message_id=msg_id,
+            )
+            try:
+                notify_agent_of_incoming_message(
+                    customer,
+                    user_phone,
+                    f"[Facebook Lead Form] {full_name} ({campaign_name or ad_name or ad_id or 'Lead Ad'})",
+                )
+            except Exception as notify_err:
+                print(f"[LEADGEN] Agent notification skipped: {notify_err}")
+
+            processed += 1
+
+    return JsonResponse({"status": "success", "leadgen_processed": processed})
+
+
 def _handle_whatsapp_post_sync(data, domain_url):
     """Executes the validated WhatsApp webhook payload."""
     if True:
         try:
+            if data.get("object") == "page":
+                return _handle_page_leadgen_event(data, domain_url)
+
             if "object" in data and data["object"] == "whatsapp_business_account":
                 entry = data.get("entry", [{}])[0]
                 changes = entry.get("changes", [{}])[0]
