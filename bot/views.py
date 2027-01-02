@@ -1,25 +1,41 @@
 import os
+import sys
 import re
 import json
 import hmac
 import csv
 import hashlib
+import logging
 import requests
 import contextvars
+from django.conf import settings as django_settings
+from django.db import close_old_connections
 from django.http import HttpResponse, JsonResponse, FileResponse, Http404
 from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_POST
 from django.contrib.admin.views.decorators import staff_member_required
 from django.core.cache import cache
 from django.db.models import Q
 from django.utils import timezone
 from dotenv import load_dotenv
 from groq import Groq
+from .http_client import get_http_session
 from .models import (
     ChatMessage, FleetCustomer, AdCampaign, AgentNotificationLog,
     BroadcastRecipient, ProcessedMessage, BroadcastTask
 )
 
+logger = logging.getLogger(__name__)
 load_dotenv()
+
+_GROQ_CLIENT = None
+
+
+def _get_groq_client():
+    global _GROQ_CLIENT
+    if _GROQ_CLIENT is None:
+        _GROQ_CLIENT = Groq(api_key=os.getenv("GROQ_API_KEY"))
+    return _GROQ_CLIENT
 
 
 def _format_for_whatsapp(text):
@@ -460,7 +476,7 @@ def extract_customer_details_with_ai(user_text):
         return {"name": None, "truck_number": None}
 
     try:
-        ai_client = Groq(api_key=os.getenv("GROQ_API_KEY"))
+        ai_client = _get_groq_client()
 
         clean_text = user_text.strip()[:400]
         extraction_prompt = (
@@ -1427,7 +1443,8 @@ def check_and_notify_agent(customer, user_phone, user_text, bot_reply):
         return
 
     # Prevent duplicate notifications for the same message content using cache
-    cache_key = f"notified_agent_{user_phone}_{hash(user_text)}"
+    msg_digest = hashlib.sha256((user_text or "").encode("utf-8")).hexdigest()[:16]
+    cache_key = f"notified_agent_{user_phone}_{msg_digest}"
     if cache.get(cache_key):
         return
 
@@ -1471,9 +1488,10 @@ def check_and_notify_agent(customer, user_phone, user_text, bot_reply):
 
 def process_visual_media_background(user_phone, media_type, media_url, caption, domain_url, customer_name):
     """
-    Asynchronously processes customer hardware photos and videos in a daemon background thread.
+    Asynchronously processes customer hardware photos and videos in a background worker.
     Prevents Meta webhook 3-second timeouts, eliminates duplicate message retries, and maintains server health.
     """
+    close_old_connections()
     try:
         from bot.hardware_service import diagnose_hardware_image, diagnose_hardware_video, cleanup_old_media
         # Periodic rolling storage cleanup (keeps disk clean on Render)
@@ -1500,7 +1518,9 @@ def process_visual_media_background(user_phone, media_type, media_url, caption, 
         )
         notify_agents(agent_alert)
     except Exception as bg_err:
-        print(f"[BACKGROUND DIAGNOSTIC ERROR] {bg_err}")
+        logger.exception("Background visual diagnostic failed: %s", bg_err)
+    finally:
+        close_old_connections()
 
 
 @csrf_exempt
@@ -1520,7 +1540,7 @@ def whatsapp_webhook(request):
         if app_secret:
             signature = request.headers.get("X-Hub-Signature-256")
             if not signature:
-                print("[WARNING] Webhook security warning: Missing signature header.")
+                logger.warning("Webhook security warning: Missing signature header.")
                 return HttpResponse("Missing signature", status=401)
             expected_sig = hmac.new(
                 app_secret.encode('utf-8'),
@@ -1529,8 +1549,11 @@ def whatsapp_webhook(request):
             ).hexdigest()
             actual_sig = signature.split("=")[-1]
             if not hmac.compare_digest(actual_sig, expected_sig):
-                print("[WARNING] Webhook security warning: Signature mismatch.")
+                logger.warning("Webhook security warning: Signature mismatch.")
                 return HttpResponse("Signature mismatch", status=401)
+        elif not django_settings.DEBUG and 'test' not in sys.argv:
+            logger.error("WHATSAPP_APP_SECRET is not configured in production; rejecting webhook.")
+            return HttpResponse("Webhook secret not configured", status=503)
 
         try:
             data = json.loads(request.body.decode('utf-8'))
@@ -1539,7 +1562,6 @@ def whatsapp_webhook(request):
             return JsonResponse({"status": "error"}, status=400)
 
         domain_url = request.scheme + "://" + request.get_host()
-        from django.conf import settings as django_settings
         if getattr(django_settings, "WEBHOOK_ASYNC", False):
             from bot.async_queue import submit_webhook_task
             submit_webhook_task(_handle_whatsapp_post_sync, data, domain_url)
@@ -1588,9 +1610,8 @@ def _handle_page_leadgen_event(data, domain_url):
 
             if access_token:
                 try:
-                    import requests as _req
                     graph_url = f"https://graph.facebook.com/v21.0/{leadgen_id}"
-                    resp = _req.get(
+                    resp = get_http_session().get(
                         graph_url,
                         params={
                             "fields": "field_data,ad_id,ad_name,campaign_name,form_id,created_time",
@@ -1720,18 +1741,18 @@ def _handle_whatsapp_post_sync(data, domain_url):
                     if voice_agent_url:
                         def _forward_call_webhook(target_url, payload):
                             try:
-                                import requests as _req
-                                _req.post(target_url, json=payload, timeout=10)
+                                get_http_session().post(target_url, json=payload, timeout=10)
                             except Exception as fwd_err:
-                                print(f"[ERROR] Failed to forward call webhook: {fwd_err}")
+                                logger.exception("Failed to forward call webhook: %s", fwd_err)
 
                         from bot.async_queue import submit_webhook_task
                         submit_webhook_task(_forward_call_webhook, voice_agent_url, data)
                     else:
-                        print("[INFO] Received Meta 'calls' webhook, but VOICE_AGENT_WEBHOOK_URL is not set.")
+                        logger.info("Received Meta 'calls' webhook, but VOICE_AGENT_WEBHOOK_URL is not set.")
                     return JsonResponse({"status": "success"})
 
                 if "statuses" in value:
+                    affected_task_ids = set()
                     for status_obj in value["statuses"]:
                         msg_id = status_obj.get("id")
                         status_text = status_obj.get("status")
@@ -1740,17 +1761,18 @@ def _handle_whatsapp_post_sync(data, domain_url):
                                 message_id=msg_id).update(
                                 status=status_text)
                             rec_qs = BroadcastRecipient.objects.filter(wamid=msg_id)
-                            if rec_qs.exists():
-                                rec_qs.update(status=status_text)
                             task_ids = list(rec_qs.values_list('task_id', flat=True).distinct())
-                            for t_id in task_ids:
-                                del_count = BroadcastRecipient.objects.filter(task_id=t_id, status='delivered').count()
-                                rd_count = BroadcastRecipient.objects.filter(task_id=t_id, status='read').count()
-                                BroadcastTask.objects.filter(id=t_id).update(
-                                    delivered_count=del_count,
-                                    read_count=rd_count,
-                                    updated_at=timezone.now()
-                                )
+                            if task_ids:
+                                rec_qs.update(status=status_text)
+                                affected_task_ids.update(task_ids)
+                    for t_id in affected_task_ids:
+                        del_count = BroadcastRecipient.objects.filter(task_id=t_id, status='delivered').count()
+                        rd_count = BroadcastRecipient.objects.filter(task_id=t_id, status='read').count()
+                        BroadcastTask.objects.filter(id=t_id).update(
+                            delivered_count=del_count,
+                            read_count=rd_count,
+                            updated_at=timezone.now()
+                        )
                     return JsonResponse({"status": "success"})
 
                 if "messages" in value:
@@ -1766,21 +1788,14 @@ def _handle_whatsapp_post_sync(data, domain_url):
                     else:
                         user_phone = clean_phone
 
-                    # Deduplicate Meta webhook replays using Database (persists
-                    # across container restarts/processes)
+                    # Deduplicate Meta webhook replays atomically using Database
                     message_id = message_obj.get("id", "")
                     if message_id:
-                        if ProcessedMessage.objects.filter(
-                                message_id=message_id).exists():
-                            print(
-                                f"[WARNING] Duplicate message_id {message_id} found in DB — skipping.")
-                            return JsonResponse({"status": "success"})
-                        try:
-                            ProcessedMessage.objects.create(
-                                message_id=message_id)
-                        except Exception:
-                            print(
-                                f"[WARNING] Duplicate message_id {message_id} save failed — skipping.")
+                        _, msg_dedup_created = ProcessedMessage.objects.get_or_create(
+                            message_id=message_id
+                        )
+                        if not msg_dedup_created:
+                            logger.info("Duplicate message_id %s found in DB — skipping.", message_id)
                             return JsonResponse({"status": "success"})
 
                         # Set in cache as a fast-lookup fallback
@@ -1990,13 +2005,11 @@ def _handle_whatsapp_post_sync(data, domain_url):
                     if message_obj.get("type") in ["image", "video"] and media_url:
                         media_type = message_obj.get("type")
                         caption = message_obj.get(media_type, {}).get("caption", "") if isinstance(message_obj.get(media_type), dict) else ""
-                        import threading
-                        t = threading.Thread(
-                            target=process_visual_media_background,
-                            args=(user_phone, media_type, media_url, caption, domain_url, customer.owner_name),
-                            daemon=True
+                        from bot.async_queue import submit_webhook_task
+                        submit_webhook_task(
+                            process_visual_media_background,
+                            user_phone, media_type, media_url, caption, domain_url, customer.owner_name,
                         )
-                        t.start()
                         return JsonResponse({"status": "success"})
 
                     # Fallback for button reply text containing welcome message
@@ -2178,40 +2191,7 @@ def _handle_whatsapp_post_sync(data, domain_url):
                         name_request_count < 2
                     )
 
-                    if clean_text == "stop":
-                        customer.is_active = False
-                        customer.save()
-                        opt_out_reply = (
-                            "You have unsubscribed from Fuel Tracks alerts. "
-                            "Reply 'START' anytime to turn them back on."
-                        )
-                        msg_id = send_whatsapp_message(
-                            user_phone, opt_out_reply)
-
-                        ChatMessage.objects.create(
-                            phone_number=user_phone,
-                            role='assistant',
-                            content=opt_out_reply,
-                            message_id=msg_id)
-                        return JsonResponse({"status": "success"})
-
-                    elif clean_text == "start":
-                        customer.is_active = True
-                        customer.save()
-                        opt_in_reply = (
-                            "Welcome back! Tracking alerts have been turned back on for your number."
-                        )
-                        msg_id = send_whatsapp_message(
-                            user_phone, opt_in_reply)
-
-                        ChatMessage.objects.create(
-                            phone_number=user_phone,
-                            role='assistant',
-                            content=opt_in_reply,
-                            message_id=msg_id)
-                        return JsonResponse({"status": "success"})
-
-                    elif has_keyword_match(clean_text, location_triggers) and not is_device_query:
+                    if has_keyword_match(clean_text, location_triggers) and not is_device_query:
                         location_intro = "Locating the Fuel Tracks Technologies head office branch... 📍"
                         office_coordinates = {
                             "latitude": 17.3486,
@@ -2552,7 +2532,7 @@ def _handle_whatsapp_post_sync(data, domain_url):
                                     message_id=msg_id
                                 )
         except Exception as e:
-            print(f"Error inside primary webhook context loop: {e}")
+            logger.exception("Error inside primary webhook context loop: %s", e)
 
     return JsonResponse({"status": "success"})
 
@@ -2672,7 +2652,7 @@ def serve_device_image(request, filename):
 
 
 @staff_member_required
-@csrf_exempt
+@require_POST
 def run_broadcast_chunk_view(request, task_id):
     """
     Executes a single chunk (up to 1,000 recipients) of a BroadcastTask.
@@ -2683,6 +2663,7 @@ def run_broadcast_chunk_view(request, task_id):
         res = process_broadcast_chunk(task_id, chunk_size=1000)
         return JsonResponse(res)
     except Exception as e:
+        logger.exception("Error running broadcast chunk for task %s: %s", task_id, e)
         return JsonResponse({"error": str(e)}, status=500)
 
 
@@ -2691,12 +2672,16 @@ def broadcast_cron_trigger_view(request):
     """
     Automated background ping handler for free cron services (cron-job.org / UptimeRobot).
     Pings every 1-2 minutes to keep Render awake and process chunks automatically in background.
-    Secured via secret key in query parameter: ?key=CRON_SECRET_KEY
+    Secured via X-Cron-Key / Authorization Bearer header (or legacy ?key= query param).
     """
     cron_key = os.getenv("CRON_SECRET_KEY", "").strip()
     if not cron_key:
         return JsonResponse({"error": "CRON_SECRET_KEY not configured"}, status=503)
-    provided_key = request.GET.get("key", "")
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.startswith("Bearer "):
+        provided_key = auth_header[7:].strip()
+    else:
+        provided_key = request.headers.get("X-Cron-Key") or request.GET.get("key", "")
     if not hmac.compare_digest(provided_key, cron_key):
         return JsonResponse({"error": "Unauthorized cron secret key"}, status=401)
 
